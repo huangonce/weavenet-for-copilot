@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
-const { loadOfficialAgentHost, parseSseFrames } = require('./agentHostContract.cjs');
+const { parseSseFrames } = require('./agentHostContract.cjs');
 
 // These adapters cross only the public extension API/internal LM DTO boundary.
 // All Responses, reasoning-metadata and history translation is official code.
@@ -44,8 +44,7 @@ function createRegisteredModelHandler({ official, model, token, calls = [] }) {
   } });
 }
 
-async function checkAgentHostRegisteredRequests({ modelFor, recorded, token, tool, relayControl }) {
-  const official = await loadOfficialAgentHost();
+async function checkAgentHostRegisteredRequests({ modelFor, recorded, token, tool, relayControl, official }) {
   for (const [model, endpoint, apiType] of [
     ['mock-chat', '/v1/chat/completions', 'chat-completions'],
     ['mock-responses', '/v1/responses', 'responses'],

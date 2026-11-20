@@ -5,6 +5,8 @@ import { toLanguageModelError } from './connection';
 import { createRequestDiagnostics } from './requestDiagnostics';
 import type { DebugLogger, RequestDiagnostics } from './requestDiagnostics';
 import { ResponsePartEmitter } from './responsePartEmitter';
+import type { CanonicalChatRequestSnapshot, CanonicalChatResponseOptions } from './canonicalRequest';
+import type { RoutedModel } from '../relay/types';
 
 interface ResponseLifecycleContext {
   readonly config: ExtensionConfig;
@@ -12,6 +14,14 @@ interface ResponseLifecycleContext {
   readonly progress: vscode.Progress<vscode.LanguageModelResponsePart>;
   readonly token: vscode.CancellationToken;
   readonly debug: DebugLogger;
+}
+
+export interface ProtocolResponseContext extends ResponseLifecycleContext {
+  readonly routedModel: RoutedModel;
+  readonly messages: CanonicalChatRequestSnapshot;
+  readonly options: CanonicalChatResponseOptions;
+  readonly apiKey: string;
+  readonly protocolIdentity: string;
 }
 
 /** Settles streamed output and diagnostics after protocol-specific validation and publication. */

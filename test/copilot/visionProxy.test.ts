@@ -438,6 +438,42 @@ describe('vision proxy resolution', () => {
     }
   });
 
+  it('prefers valid carried history verbatim while reusing a separately validated cache', async () => {
+    const first = user(new vscode.LanguageModelTextPart('Read the screenshot'), image());
+    const cache = new VisionDescriptionCache();
+    const generated = await resolve([first], cache);
+    cache.commitAll(generated.pendingCacheWrites);
+    const carried = framedDescription('Carried historical caption.');
+    const replayEntries = new Map([[generated.replayEntries[0].key, carried]]);
+    const getDescriber = vi.fn();
+    const replayed = await resolve([first, assistant(new vscode.LanguageModelTextPart('reply')),
+      user(new vscode.LanguageModelTextPart('continue'))], cache, getDescriber, token, config,
+    { replayEntries, maxInputTokens: 512, baseInputTokens: 500 });
+    expect(textValues(replayed.messages.messages[0])).toEqual(['Read the screenshot', carried]);
+    expect(replayed.replayedImageMessages).toBe(1);
+    expect(getDescriber).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'not framed',
+    framedDescription('cached').replace('The next 8 UTF-8 bytes', 'The next 999 UTF-8 bytes'),
+    framedDescription('cached').replace('The next 8 UTF-8 bytes', 'The next 4 UTF-8 bytes').replace('"cached"', 'null'),
+    framedDescription('cached').replace('The next 8 UTF-8 bytes', 'The next 1 UTF-8 bytes').replace('"cached"', '{'),
+    framedDescription('x'.repeat(5000)),
+  ])('rejects invalid cached framing or budgets instead of replaying it', async cached => {
+    const first = user(image());
+    const cache = new VisionDescriptionCache();
+    const generated = await resolve([first], cache);
+    cache.commitAll(generated.pendingCacheWrites);
+    vi.spyOn(cache, 'get').mockReturnValue(cached);
+    const getDescriber = vi.fn();
+    const replayed = await resolve([first, assistant(new vscode.LanguageModelTextPart('reply')),
+      user(new vscode.LanguageModelTextPart('continue'))], cache, getDescriber);
+    expect(textValues(replayed.messages.messages[0])).toEqual(['[Image Description unavailable: the original image was not replayed]']);
+    expect(replayed.replayedImageMessages).toBe(0);
+    expect(getDescriber).not.toHaveBeenCalled();
+  });
+
   it('never automatically re-describes an uncached historical image and makes the lost context explicit', async () => {
     const getDescriber = vi.fn();
     const result = await resolve([

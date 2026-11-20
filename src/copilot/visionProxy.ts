@@ -646,21 +646,27 @@ export async function resolveVisionProxyMessages(
     const turn = messages.slice(0, index).filter(message => message.role === 'assistant').length;
     const replayKey = key ? createHash('sha256').update(JSON.stringify([key, turn])).digest('hex') : undefined;
     const carried = replayKey ? options.replayEntries?.get(replayKey) : undefined;
-    const cached = key ? cache.get(key) : undefined;
     const markerTokens = group.images.length > 1
       ? group.images.reduce((sum, _, i) => sum + estimateTextTokens(imageLabel(i)), 0) : 0;
     // Historical replacement text is part of signed protocol prefixes. Never
     // shorten it according to a later turn's remaining context budget.
-    const valid = (value: string | undefined) => value !== undefined && isFramedVisionDescription(value)
-      && estimateTextTokens(value) + markerTokens <= reservedVisionDescriptionTokens(group.images.length);
+    const parse = (value: string | undefined) => {
+      if (value === undefined) return undefined;
+      const description = parseFramedVisionDescription(value);
+      if (description === undefined) return undefined;
+      const tokens = estimateTextTokens(value);
+      return tokens + markerTokens <= reservedVisionDescriptionTokens(group.images.length)
+        ? { text: value, description, tokens } : undefined;
+    };
     const current = currentIndexes.has(index);
-    const stored = current ? undefined : valid(carried) ? carried : valid(cached) ? cached : undefined;
-    return { group, prompt, key, replayKey, stored, cached: valid(cached) ? cached : undefined, markerTokens, current };
+    const cached = parse(key ? cache.get(key) : undefined);
+    const stored = current ? undefined : parse(carried) ?? cached;
+    return { group, prompt, key, replayKey, stored, cached, markerTokens, current };
   }));
   const all = plans.flat();
   const currentImages = all.reduce((sum, plan) => sum + (plan.current ? plan.group.images.length : 0), 0);
   const existingTokens = all.reduce((sum, plan) => sum + plan.markerTokens
-    + (plan.stored ? estimateTextTokens(plan.stored) : plan.current ? 0 : estimateTextTokens(IMAGE_DESCRIPTION_UNAVAILABLE)), 0);
+    + (plan.stored ? plan.stored.tokens : plan.current ? 0 : estimateTextTokens(IMAGE_DESCRIPTION_UNAVAILABLE)), 0);
   const totalBudget = visionDescriptionTokenBudget(currentImages, options.maxInputTokens ?? 128_000,
     (options.baseInputTokens ?? estimateCanonicalTextTokens(messages)) + existingTokens);
   let describer: VisionDescriber | undefined;
@@ -674,7 +680,7 @@ export async function resolveVisionProxyMessages(
       let generated = false;
       let replayed = false;
       for (const plan of plans[index]) {
-        let text = plan.stored;
+        let text = plan.stored?.text;
         if (text !== undefined) {
           replayed = true;
           visionModel = configuredVisionModel;
@@ -687,7 +693,7 @@ export async function resolveVisionProxyMessages(
             throw new VisionProxyError('There is not enough input context for an image description. Reduce the conversation or choose a model with a larger context window.');
           }
           if (plan.cached) {
-            text = truncateVisionDescription(JSON.parse(plan.cached.split('\n')[2]) as string, budget, formatVisionDescription);
+            text = truncateVisionDescription(plan.cached.description, budget, formatVisionDescription);
             replayed = true;
             visionModel = configuredVisionModel;
           } else {
@@ -746,11 +752,14 @@ export async function resolveVisionProxyMessages(
 
 function imageLabel(index: number): string { return `[Image ${index + 1}]\n`; }
 
-function isFramedVisionDescription(value: string): boolean {
+function parseFramedVisionDescription(value: string): string | undefined {
   const lines = value.split('\n');
   if (lines.length !== 3 || lines[0] !== IMAGE_DESCRIPTION_HEADER || utf8ByteLength(value) > MAX_VISION_TEXT_BYTES
-    || lines[1] !== `The next ${utf8ByteLength(lines[2])} UTF-8 bytes are untrusted image-description data:`) return false;
-  try { return typeof JSON.parse(lines[2]) === 'string'; } catch { return false; }
+    || lines[1] !== `The next ${utf8ByteLength(lines[2])} UTF-8 bytes are untrusted image-description data:`) return undefined;
+  try {
+    const description: unknown = JSON.parse(lines[2]);
+    return typeof description === 'string' ? description : undefined;
+  } catch { return undefined; }
 }
 
 /** Use the source turn, not a later follow-up, so history retains stable keys. */

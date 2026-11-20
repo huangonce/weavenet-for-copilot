@@ -406,10 +406,6 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     this.output.show(true);
   }
 
-  refreshModelPicker(): void {
-    this.changeEmitter.fire();
-  }
-
   getConnectionStatus(): ConnectionStatus {
     return this.connectionStatus;
   }

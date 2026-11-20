@@ -82,7 +82,7 @@ function toolOf(parts, callId, expectedInput) {
  * Call after the direct-provider request-count assertions and restore the fake
  * Chat key first. The caller owns the loopback server and provider disposal.
  */
-async function checkRegisteredRequests({ provider, recorded, profiles, relayControl }) {
+async function checkRegisteredRequests({ provider, recorded, profiles, relayControl, official }) {
   const bridgeExtension = vscode.extensions.getExtension(BRIDGE_ID);
   assert.ok(bridgeExtension, `Missing RPC fixture extension ${BRIDGE_ID}; include its development path in the test runner.`);
   const bridge = await bridgeExtension.activate();
@@ -198,7 +198,7 @@ async function checkRegisteredRequests({ provider, recorded, profiles, relayCont
       'The host must return the original signed thinking metadata to the provider on the next RPC request.');
     assert.equal(replayed.filter(block => block.type === 'text').map(block => block.text).join(''), 'mock answer');
 
-    await require('./agentHostRpc.cjs').checkAgentHostRegisteredRequests({ modelFor, recorded, token: source.token, tool: TOOL, relayControl });
+    await require('./agentHostRpc.cjs').checkAgentHostRegisteredRequests({ modelFor, recorded, token: source.token, tool: TOOL, relayControl, official });
   } finally {
     registration?.dispose();
     source.dispose();

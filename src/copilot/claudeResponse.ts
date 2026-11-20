@@ -3,7 +3,7 @@ import type { ExtensionConfig } from '../config/config';
 import { RelayClient } from '../relay/client';
 import { isClaudeTruncated } from '../relay/claude';
 import { supportsImageInputForRoutedModel, supportsToolCallingForModel } from '../relay/models';
-import type { ClaudeRequest, RoutedModel } from '../relay/types';
+import type { ClaudeRequest } from '../relay/types';
 import { convertClaudeMessages, convertClaudeTools } from './convert';
 import { claudePrefix, validateClaudePrefixes } from './claudePrefix';
 import {
@@ -14,27 +14,15 @@ import {
   toClaudeThinking,
 } from './helpers';
 import type { DebugLogger } from './requestDiagnostics';
-import type { CanonicalChatRequestSnapshot, CanonicalChatResponseOptions } from './canonicalRequest';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
 import { hasProtocolReplayCarrier, prepareProtocolTools, reconcileProtocolText, reportProtocolReplay, warnProtocolReplayUnavailable } from './protocolState';
 import type { ClaudeContentBlock, ToolCall } from '../relay/types';
 import { runResponseLifecycle } from './responseLifecycle';
 
-export interface ClaudeResponseContext {
-  readonly config: ExtensionConfig;
-  readonly routedModel: RoutedModel;
-  readonly model: vscode.LanguageModelChatInformation;
-  readonly messages: CanonicalChatRequestSnapshot;
-  readonly options: CanonicalChatResponseOptions;
-  readonly progress: vscode.Progress<vscode.LanguageModelResponsePart>;
-  readonly token: vscode.CancellationToken;
-  readonly apiKey: string;
-  readonly protocolIdentity: string;
-  readonly debug: DebugLogger;
-}
+import type { ProtocolResponseContext } from './responseLifecycle';
 
-export async function provideClaudeResponse(context: ClaudeResponseContext): Promise<void> {
+export async function provideClaudeResponse(context: ProtocolResponseContext): Promise<void> {
   const { config, routedModel, model, messages, options, token, apiKey, debug } = context;
   // Without the host carrier no signed thinking block can survive a turn, so
   // native thinking is disabled for the request instead of failing it.

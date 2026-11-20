@@ -1,41 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import * as vscode from 'vscode';
-import { getConfig } from '../../src/config/config';
 import type { ApiType, ConfiguredModel } from '../../src/config/config';
 import { snapshotChatRequest, snapshotChatResponseOptions } from '../../src/copilot/canonicalRequest';
 import { provideClaudeResponse } from '../../src/copilot/claudeResponse';
 import { getConfiguredMaxOutputTokens } from '../../src/copilot/helpers';
 import { provideOpenAIResponse, provideResponsesResponse } from '../../src/copilot/openaiResponse';
-import { fromConfiguredModel, toChatInformation } from '../../src/relay/models';
+import { createProtocolContext, jsonResponse, requestBody } from '../support/protocol';
 
-const profile = { id: '11111111-1111-4111-8111-111111111111', name: 'Test', baseUrl: 'https://relay.example.test/v1' };
 let settings: Record<string, unknown>;
 let fetch: MockInstance<typeof globalThis.fetch>;
 
 beforeEach(() => {
   settings = { modelMetadataEnabled: false, claudePromptCaching: 'disabled' };
   vi.spyOn(vscode.workspace, 'getConfiguration').mockImplementation(() => ({ get: (key: string) => settings[key] }) as never);
-  fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+  fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({
     choices: [{ message: { content: 'answer' }, finish_reason: 'stop' }],
     status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] }],
     content: [{ type: 'text', text: 'answer' }], stop_reason: 'end_turn',
-  }), { headers: { 'content-type': 'application/json' } }));
+  }));
 });
 afterEach(() => vi.restoreAllMocks());
 
 function context(apiType: ApiType, modelOptions: Record<string, unknown> = {}, overrides: Partial<ConfiguredModel> = {}) {
-  const config = getConfig({ ...profile, apiType });
-  const routedModel = fromConfiguredModel({ id: 'model', apiType, thinking: false, ...overrides });
-  return { config, routedModel, model: toChatInformation(routedModel, config, true),
-    messages: snapshotChatRequest([vscode.LanguageModelChatMessage.User('hello')]),
-    options: snapshotChatResponseOptions({ toolMode: vscode.LanguageModelChatToolMode.Auto, modelOptions }),
+  return { ...createProtocolContext(apiType, { thinking: false, ...overrides },
+    [vscode.LanguageModelChatMessage.User('hello')], { toolMode: vscode.LanguageModelChatToolMode.Auto, modelOptions }),
     progress: { report: vi.fn() },
-    token: { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as vscode.CancellationToken,
-    apiKey: 'synthetic', protocolIdentity: 'a'.repeat(64), debug: vi.fn(),
   };
 }
-function body() { return JSON.parse(String(fetch.mock.calls[0][1]?.body)); }
+function body() { return requestBody(fetch); }
 
 const openAIProviders = [
   ['chat-completions', provideOpenAIResponse, 'max_tokens'],

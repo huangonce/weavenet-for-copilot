@@ -19,27 +19,15 @@ import {
   parseToolArguments,
 } from './helpers';
 import type { DebugLogger } from './requestDiagnostics';
-import type { CanonicalChatRequestSnapshot, CanonicalChatResponseOptions } from './canonicalRequest';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
 import { hasProtocolReplayCarrier, prepareProtocolTools, reconcileProtocolText, reportProtocolReplay, warnProtocolReplayUnavailable } from './protocolState';
 import type { ResponsesOutputItem, ToolCall } from '../relay/types';
 import { runResponseLifecycle } from './responseLifecycle';
 
-export interface OpenAIResponseContext {
-  readonly config: ExtensionConfig;
-  readonly routedModel: RoutedModel;
-  readonly model: vscode.LanguageModelChatInformation;
-  readonly messages: CanonicalChatRequestSnapshot;
-  readonly options: CanonicalChatResponseOptions;
-  readonly progress: vscode.Progress<vscode.LanguageModelResponsePart>;
-  readonly token: vscode.CancellationToken;
-  readonly apiKey: string;
-  readonly protocolIdentity: string;
-  readonly debug: DebugLogger;
-}
+import type { ProtocolResponseContext } from './responseLifecycle';
 
-export async function provideOpenAIResponse(context: OpenAIResponseContext): Promise<void> {
+export async function provideOpenAIResponse(context: ProtocolResponseContext): Promise<void> {
   const { config, routedModel, model, messages, options, token, apiKey, debug } = context;
   const tools = supportsToolCallingForModel(routedModel, config)
     ? convertTools(options.tools, routedModel.openai?.strictTools === true)
@@ -163,7 +151,7 @@ export async function provideOpenAIResponse(context: OpenAIResponseContext): Pro
  * across turns on the thinking part, and replayed verbatim, which is how real
  * reasoning survives without server-side storage.
  */
-export async function provideResponsesResponse(context: OpenAIResponseContext): Promise<void> {
+export async function provideResponsesResponse(context: ProtocolResponseContext): Promise<void> {
   const { config, routedModel, model, messages, options, token, apiKey, debug } = context;
   const supportsImageInput = supportsImageInputForRoutedModel(routedModel, config);
   const tools = supportsToolCallingForModel(routedModel, config)

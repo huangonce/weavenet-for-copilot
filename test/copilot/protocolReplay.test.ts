@@ -1,47 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MockInstance } from 'vitest';
 import * as vscode from 'vscode';
 import { LanguageModelThinkingPart } from '../support/vscode.mock';
-import { getConfig } from '../../src/config/config';
+import { createProtocolContext, jsonResponse as json, requestBody as request } from '../support/protocol';
 import type { ApiType, ConfiguredModel } from '../../src/config/config';
 import { snapshotChatRequest, snapshotChatResponseOptions } from '../../src/copilot/canonicalRequest';
 import { convertClaudeMessages, convertMessages, convertResponsesInput } from '../../src/copilot/convert';
 import { provideClaudeResponse } from '../../src/copilot/claudeResponse';
 import { provideOpenAIResponse, provideResponsesResponse } from '../../src/copilot/openaiResponse';
-import { fromConfiguredModel, toChatInformation } from '../../src/relay/models';
 import { ResponsesReplayCollector } from '../../src/relay/responsesReplay';
 import { PROTOCOL_REPLAY_METADATA_KEY } from '../../src/relay/replayState';
 import type { ProtocolReplayState } from '../../src/relay/replayState';
 
 const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
-const profile = { id: '11111111-1111-4111-8111-111111111111', name: 'Test', baseUrl: 'https://relay.example.test/v1' };
 const ping = { name: 'ping', description: 'Test tool', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } };
 function user(...content: unknown[]) { return { role: vscode.LanguageModelChatMessageRole.User, content, name: undefined }; }
 function assistant(...content: unknown[]) { return { role: vscode.LanguageModelChatMessageRole.Assistant, content, name: undefined }; }
 function text(value: string) { return new vscode.LanguageModelTextPart(value); }
 function toolResult(id = 'call_1') { return new vscode.LanguageModelToolResultPart(id, [text('tool result')]); }
-function json(value: unknown) { return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } }); }
 function sse(events: unknown[]) { return new Response(events.map(event => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } }); }
 function context(apiType: ApiType, model: Partial<ConfiguredModel> = {}, identity = A) {
-  const config = getConfig({ ...profile, apiType });
-  const routedModel = fromConfiguredModel({ id: 'model', apiType, toolCalling: true, thinking: true, ...model });
-  const parts: vscode.LanguageModelResponsePart[] = [];
-  return { config, routedModel, protocolIdentity: identity, model: toChatInformation(routedModel, config, true),
-    messages: snapshotChatRequest([user(text('first question'))] as never),
-    options: snapshotChatResponseOptions({ tools: [ping], toolMode: vscode.LanguageModelChatToolMode.Auto }),
-    progress: { report(part: vscode.LanguageModelResponsePart) { parts.push(part); } },
-    token: { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as vscode.CancellationToken,
-    apiKey: 'synthetic-key', debug: vi.fn(), parts };
+  return { ...createProtocolContext(apiType, { toolCalling: true, thinking: true, ...model },
+    [user(text('first question'))] as never, { tools: [ping], toolMode: vscode.LanguageModelChatToolMode.Auto }),
+    protocolIdentity: identity, apiKey: 'synthetic-key',
+  };
 }
 function state(parts: readonly vscode.LanguageModelResponsePart[]): ProtocolReplayState {
   const values = parts as unknown as Array<{ metadata?: Record<string, unknown> }>;
   const part = values.find(part => part.metadata?.[PROTOCOL_REPLAY_METADATA_KEY]);
   if (!part) throw new Error('Expected complete replay state');
   return part.metadata![PROTOCOL_REPLAY_METADATA_KEY] as ProtocolReplayState;
-}
-function request(fetch: MockInstance<typeof globalThis.fetch>, index: number): ReturnType<typeof JSON.parse> {
-  return JSON.parse(String(fetch.mock.calls[index][1]?.body));
 }
 
 beforeEach(() => {

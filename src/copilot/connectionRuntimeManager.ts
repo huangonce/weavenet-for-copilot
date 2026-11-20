@@ -90,9 +90,6 @@ export class ConnectionRuntimeManager {
   private readonly runtimes = new Map<string, ConnectionRuntime>();
   private activeRefreshes = 0;
   private readonly queuedRefreshes: Array<() => void> = [];
-  private connectionStatus: ConnectionStatus = {
-    phase: 'unconfigured', connectionCount: 0, modelCount: 0, warningCount: 0, refreshingCount: 0, connections: [],
-  };
 
   constructor(private readonly options: ConnectionRuntimeManagerOptions) {}
 
@@ -484,8 +481,7 @@ export class ConnectionRuntimeManager {
     else if (refreshingCount) phase = 'refreshing';
     else if (warningCount) phase = modelCount ? 'degraded' : connections.every((entry) => entry.phase === 'keyMissing') ? 'keyMissing' : 'error';
     else phase = 'ready';
-    this.connectionStatus = { phase, connectionCount: connections.length, modelCount, warningCount, refreshingCount, connections };
-    this.options.onStatusChanged(this.connectionStatus);
+    this.options.onStatusChanged({ phase, connectionCount: connections.length, modelCount, warningCount, refreshingCount, connections });
   }
 }
 

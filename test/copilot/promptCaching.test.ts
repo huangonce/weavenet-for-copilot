@@ -1,15 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MockInstance } from 'vitest';
 import * as vscode from 'vscode';
-import { getConfig } from '../../src/config/config';
 import type { ApiType, ConfiguredModel } from '../../src/config/config';
-import { snapshotChatRequest, snapshotChatResponseOptions } from '../../src/copilot/canonicalRequest';
+import { snapshotChatRequest } from '../../src/copilot/canonicalRequest';
 import { provideClaudeResponse } from '../../src/copilot/claudeResponse';
 import { claudePrefix } from '../../src/copilot/claudePrefix';
 import { provideOpenAIResponse, provideResponsesResponse } from '../../src/copilot/openaiResponse';
-import { fromConfiguredModel, toChatInformation } from '../../src/relay/models';
+import { createProtocolContext, jsonResponse as response, requestBody as body } from '../support/protocol';
 
-const profile = { id: '11111111-1111-4111-8111-111111111111', name: 'Test', baseUrl: 'https://relay.example.test/v1' };
 const tool = { name: 'search', description: 'Search documents', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } };
 const text = (value: string) => new vscode.LanguageModelTextPart(value);
 const system = () => ({ role: 3, content: [text('Follow the instructions.')], name: undefined });
@@ -22,25 +19,10 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 function context(apiType: ApiType, overrides: Partial<ConfiguredModel> = {}) {
-  const config = getConfig({ ...profile, apiType });
-  const routedModel = fromConfiguredModel({ id: 'model', apiType, thinking: false, toolCalling: true, ...overrides });
-  const parts: vscode.LanguageModelResponsePart[] = [];
-  return { config, routedModel, model: toChatInformation(routedModel, config, true),
-    messages: snapshotChatRequest([system(), vscode.LanguageModelChatMessage.User('first'),
-      vscode.LanguageModelChatMessage.Assistant('previous answer'), vscode.LanguageModelChatMessage.User('second')] as never),
-    options: snapshotChatResponseOptions({ tools: [tool], toolMode: vscode.LanguageModelChatToolMode.Auto }),
-    progress: { report: (part: vscode.LanguageModelResponsePart) => { parts.push(part); } },
-    token: { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as vscode.CancellationToken,
-    apiKey: 'synthetic', protocolIdentity: 'a'.repeat(64), debug: vi.fn(), parts,
-  };
-}
-
-function response(value: unknown): Response {
-  return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
-}
-
-function body(fetch: MockInstance<typeof globalThis.fetch>, index = 0) {
-  return JSON.parse(String(fetch.mock.calls[index][1]?.body));
+  return createProtocolContext(apiType, { thinking: false, toolCalling: true, ...overrides },
+    [system(), vscode.LanguageModelChatMessage.User('first'),
+      vscode.LanguageModelChatMessage.Assistant('previous answer'), vscode.LanguageModelChatMessage.User('second')] as never,
+    { tools: [tool], toolMode: vscode.LanguageModelChatToolMode.Auto });
 }
 
 function countCacheMarkers(value: unknown): number {

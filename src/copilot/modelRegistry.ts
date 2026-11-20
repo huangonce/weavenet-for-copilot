@@ -16,7 +16,11 @@ export interface ModelLoadResult {
 
 /** Offline restore and online refresh share exactly the same catalog assembly. */
 export function assembleModelCatalog(config: ExtensionConfig, directory: readonly RoutedModel[]): RoutedModel[] {
-  const combined = [...applyDirectoryApiTypes(config, directory), ...config.models.map(model => fromConfiguredModel(model, config.apiType))];
+  return assembleProjectedModelCatalog(config, applyDirectoryApiTypes(config, directory));
+}
+
+function assembleProjectedModelCatalog(config: ExtensionConfig, directory: readonly RoutedModel[]): RoutedModel[] {
+  const combined = [...directory, ...config.models.map(model => fromConfiguredModel(model, config.apiType))];
   const enriched = config.modelMetadataEnabled ? enrichModelsWithOpenRouter(combined) : combined;
   return assignUniquePickerIds(dedupeModels(filterModels(enriched, config)));
 }
@@ -30,7 +34,7 @@ export async function loadAllModels(
   token?: vscode.CancellationToken,
 ): Promise<ModelLoadResult> {
   if (config.modelMetadataEnabled) void scheduleOpenRouterRefresh(config.metadataRefreshHours * 3_600_000);
-  let directory = [...previousDirectory];
+  const directory = [...previousDirectory];
   let directoryError: unknown;
   if (apiKey) {
     const client = new RelayClient({
@@ -42,14 +46,17 @@ export async function loadAllModels(
       requestTimeoutMs: config.requestTimeoutMs,
       streamIdleTimeoutMs: config.streamIdleTimeoutMs,
     });
+    let discoveredDirectory: RoutedModel[] | undefined;
     try {
       const response = await client.listModels(token);
-      directory = applyDirectoryApiTypes(config, (response.data ?? []).map(model => toRoutedModel(model, config.apiType)));
+      discoveredDirectory = applyDirectoryApiTypes(config, (response.data ?? []).map(model => toRoutedModel(model, config.apiType)));
     } catch (error) {
       if (token?.isCancellationRequested) throw error;
       directoryError = error;
       debug(config, `[models] directory unavailable; retaining the last catalog: ${formatLogError(error)}`);
     }
+    // Fresh discovery already has one variant per declared API, unlike older snapshots.
+    if (discoveredDirectory) return { models: assembleProjectedModelCatalog(config, discoveredDirectory), directory: discoveredDirectory };
   }
   const models = assembleModelCatalog(config, directory);
   if (!models.length && directoryError) throw directoryError;

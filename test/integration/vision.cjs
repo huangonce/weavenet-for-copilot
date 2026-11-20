@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const vscode = require('vscode');
-const { loadOfficialAgentHost, parseSseFrames } = require('./agentHostContract.cjs');
+const { parseSseFrames } = require('./agentHostContract.cjs');
 const { createRegisteredModelHandler } = require('./agentHostRpc.cjs');
 
 // A generated 1x1 RGBA PNG with valid chunk CRCs. The real host decodes images
@@ -9,7 +9,7 @@ const { createRegisteredModelHandler } = require('./agentHostRpc.cjs');
 const IMAGE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
 
 /** Real host RPC for the main provider; only the secondary vision backend is synthetic. */
-async function checkVisionReplayRequests({ extension, provider, recorded, profiles }) {
+async function checkVisionReplayRequests({ extension, provider, recorded, profiles, official }) {
   const bridgeExtension = vscode.extensions.getExtension('weavenet-tests.provider-bridge');
   assert.ok(bridgeExtension, 'The vision replay regression requires the provider RPC bridge.');
   const bridge = await bridgeExtension.activate();
@@ -121,7 +121,6 @@ async function checkVisionReplayRequests({ extension, provider, recorded, profil
     assert.ok(!wire.includes('data:image/') && !wire.includes('"type":"image"'), 'The text-only target must never receive original image data.');
 
     // Replay the production carriers through the actual Agent Host wire, not a direct metadata copy.
-    const official = await loadOfficialAgentHost();
     const { toInternalPart } = require('./agentHostRpc.cjs');
     const serializer = official.createHandler({ modelId: model.version, sendChatRequest: async () => ({
       stream: (async function* () { for (const part of first.parts) yield toInternalPart(part); })(),

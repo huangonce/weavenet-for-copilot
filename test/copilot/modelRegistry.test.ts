@@ -87,6 +87,8 @@ apiType: 'chat-completions' as const });
     const config = getConfig({ ...PROFILE, models: [{ id: 'fixed', apiType: 'responses', toolCalling: true }] });
     const first = await loadAllModels(config, 'key', () => {});
     const second = await loadAllModels(config, 'key', () => {}, first.directory);
+    expect(second.directory).toEqual(first.directory);
+    expect(second.models).toEqual(first.models);
     expect(second.directoryError).toBeInstanceOf(Error);
     expect(second.models.map((model) => model.id)).toEqual(['available', 'fixed']);
   });
@@ -101,12 +103,89 @@ apiType: 'chat-completions' as const });
     expect(debug).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('RelayResponseParseError(status=200, responseKind=html, endpoint=/models, requestId=req_directory)'));
   });
 
-  it('uses fixed models even without a directory or API key', async () => {
-    const list = vi.spyOn(RelayClient.prototype, 'listModels');
-    const config = getConfig({ ...PROFILE, apiType: 'messages', models: [{ id: 'private', toolCalling: true }] });
+  it('uses fixed models without a directory, including after a directory failure', async () => {
+    const failure = new Error('offline');
+    const list = vi.spyOn(RelayClient.prototype, 'listModels').mockRejectedValue(failure);
+    const config = { ...getConfig({ ...PROFILE, apiType: 'messages', models: [{ id: 'private', toolCalling: true }] }), modelMetadataEnabled: false };
     const result = await loadAllModels(config, undefined, () => {});
+    expect(result.directory).toEqual([]);
+    expect(result.models).toEqual(assembleModelCatalog(config, []));
     expect(list).not.toHaveBeenCalled();
     expect(result.models[0].apiType).toBe('messages');
+    const retained = await loadAllModels(config, 'key', () => {});
+    expect(retained.directory).toEqual(result.directory);
+    expect(retained.models).toEqual(result.models);
+    expect(retained.directoryError).toBe(failure);
+  });
+
+  it.each(['chat-completions', 'responses', 'messages'] as const)('keeps complete %s catalogs equivalent before and after directory projection', async (apiType) => {
+    const discovered = [
+      { id: 'shared::messages', name: 'Literal suffix', context_length: 64_000, capabilities: { vision: true } },
+      { id: 'shared', name: 'Upstream', object: 'model', owned_by: 'relay', created: 123,
+        context_length: 128_000, max_input_tokens: 96_000, max_output_tokens: 8_192,
+        capabilities: { tool_calling: true, vision: true, reasoning: true,
+          openai: { tokenLimitField: 'max_completion_tokens', promptCacheKey: true, reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high' },
+          claude: { thinkingMode: 'adaptive', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high' } } },
+      { id: 'only-responses', max_input_tokens: 32_000, capabilities: { tools: true } },
+      { id: 'hidden' },
+      { id: 'only-responses', name: 'Later directory entry', max_output_tokens: 2_048 },
+    ];
+    const list = vi.spyOn(RelayClient.prototype, 'listModels').mockResolvedValue({ data: discovered });
+    const config = { ...getConfig({ ...PROFILE, apiType,
+      includeModels: ['^(shared(?:::messages)?|only-responses|fixed|hidden)$'], excludeModels: ['^hidden$'], models: [
+        { id: 'shared', apiType: 'messages', name: 'Native override', toolCalling: false, claude: { reasoningEfforts: ['low'] } },
+        { id: 'shared', apiType: 'responses', name: 'Responses override', imageInput: false, openai: { promptCacheKey: false } },
+        { id: 'shared', apiType: 'chat-completions', contextWindow: 64_000, thinking: false },
+        { id: 'shared', apiType: 'responses', maxOutputTokens: 4_096 },
+        { id: 'only-responses', apiType: 'responses' },
+        { id: 'fixed', toolCalling: true },
+      ] }), modelMetadataEnabled: false };
+    const rawDirectory = discovered.map(model => toRoutedModel(model, apiType));
+    const expectedDirectory = [
+      rawDirectory[0],
+      ...(['messages', 'responses', 'chat-completions'] as const).map(type => toRoutedModel(discovered[1], type)),
+      toRoutedModel({ ...discovered[2], ...discovered[4] }, 'responses'), rawDirectory[3],
+    ];
+    const expectedModels = assembleModelCatalog(config, rawDirectory);
+    // Only the API projection iterates declarations; configured overrides use map.
+    const projectionPasses = vi.spyOn(config.models, Symbol.iterator);
+    const online = await loadAllModels(config, 'key', () => {});
+    expect(online.directory).toEqual(expectedDirectory);
+    expect(online.models).toEqual(expectedModels);
+    expect(projectionPasses).toHaveBeenCalledOnce();
+    projectionPasses.mockRestore();
+    expect(online.models.map(model => [model.upstreamId, model.apiType, model.pickerId])).toEqual([
+      ['fixed', apiType, 'fixed'], ['only-responses', 'responses', 'only-responses'],
+      ['shared', 'chat-completions', 'shared::chat-completions'], ['shared', 'messages', 'shared::messages'],
+      ['shared', 'responses', 'shared::responses'], ['shared::messages', apiType, 'shared::messages::2'],
+    ]);
+    expect(online.models[2]).toMatchObject({ contextWindow: 64_000, thinking: false });
+    expect(online.models[3]).toMatchObject({ name: 'Native override', toolCalling: false, claude: { reasoningEfforts: ['low'] } });
+    expect(online.models[4]).toMatchObject({ name: 'Responses override', imageInput: false, maxOutputTokens: 4_096, openai: { promptCacheKey: false } });
+
+    const state = new InMemoryMemento();
+    const revision = 'c'.repeat(64);
+    await new ModelSnapshotStore(state).update(PROFILE.id, revision, online.directory);
+    for (const [key, value] of state.values) state.values.set(key, JSON.parse(JSON.stringify(value)));
+    const restored = new ModelSnapshotStore(state).get(PROFILE.id, revision)!;
+    expect(restored.directory).toEqual(online.directory);
+    const beforeAssembly = JSON.stringify(restored.directory);
+    for (let pass = 0; pass < 3; pass++) {
+      expect(assembleModelCatalog(config, restored.directory)).toEqual(expectedModels);
+    }
+    const offline = await loadAllModels(config, undefined, () => {}, restored.directory);
+    expect(offline.directory).toEqual(online.directory);
+    expect(offline.models).toEqual(expectedModels);
+    expect(JSON.stringify(restored.directory)).toBe(beforeAssembly);
+    expect(list).toHaveBeenCalledOnce();
+
+    const failure = new Error('offline');
+    list.mockRejectedValueOnce(failure);
+    const retained = await loadAllModels(config, 'key', () => {}, restored.directory);
+    expect(retained.directory).toEqual(restored.directory);
+    expect(retained.models).toEqual(expectedModels);
+    expect(retained.directoryError).toBe(failure);
+    expect(JSON.stringify(restored.directory)).toBe(beforeAssembly);
   });
 
   it('assembles the same API variants and overrides after a serialized offline restart', async () => {

@@ -226,7 +226,12 @@ describe('canonical chat request snapshot', () => {
     const canonicalImage = snapshot.messages[0].content[1];
     expect(canonicalImage.kind).toBe('data');
     if (canonicalImage.kind !== 'data') throw new Error('Expected image');
-    expect(dataPartBytes(canonicalImage)).toEqual(new Uint8Array([1, 2, 3]));
+    const decoded = dataPartBytes(canonicalImage);
+    expect(decoded).toBeInstanceOf(Uint8Array);
+    expect([...decoded]).toEqual([1, 2, 3]);
+    decoded.fill(0);
+    expect([...dataPartBytes(canonicalImage)]).toEqual([1, 2, 3]);
+    expect(canonicalImage.base64).toBe('AQID');
 
     expect(convertMessages(snapshot, true)[0]).toMatchObject({ role: 'user' });
     expect(convertResponsesInput(snapshot, true).input[0]).toMatchObject({ role: 'user' });

@@ -182,7 +182,8 @@ export function createCanonicalSnapshot(
 }
 
 export function dataPartBytes(part: CanonicalDataPart): Uint8Array {
-  return Uint8Array.from(Buffer.from(part.base64, 'base64'));
+  const decoded = Buffer.from(part.base64, 'base64');
+  return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
 }
 
 export function isCanonicalImagePart(part: CanonicalInputPart | CanonicalToolResultContentPart): part is CanonicalDataPart {

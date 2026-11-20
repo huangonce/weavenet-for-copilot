@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MockInstance } from 'vitest';
 import * as vscode from 'vscode';
 import { LanguageModelThinkingPart } from '../support/vscode.mock';
-import { getConfig, normalizeClaudeRequestCapabilities } from '../../src/config/config';
+import { normalizeClaudeRequestCapabilities } from '../../src/config/config';
 import type { ApiType, ConfiguredModel } from '../../src/config/config';
 import { toClaudeThinking } from '../../src/copilot/helpers';
 import { snapshotChatRequest, snapshotChatResponseOptions } from '../../src/copilot/canonicalRequest';
@@ -10,18 +9,13 @@ import { provideClaudeResponse } from '../../src/copilot/claudeResponse';
 import { provideOpenAIResponse, provideResponsesResponse } from '../../src/copilot/openaiResponse';
 import { WeaveNetChatProvider } from '../../src/copilot/provider';
 import { claudePrefix } from '../../src/copilot/claudePrefix';
-import { fromConfiguredModel, toChatInformation } from '../../src/relay/models';
 import { PROTOCOL_REPLAY_METADATA_KEY } from '../../src/relay/replayState';
 import { IMAGE_ONLY_TOOL_RESULT_TEXT } from '../../src/copilot/toolResultImageNormalization';
 import { InMemoryMemento } from '../support/memento';
+import { createProtocolContext, jsonResponse as json, protocolTestProfile as profile, requestBody as request } from '../support/protocol';
 
-const ID = '11111111-1111-4111-8111-111111111111';
-const A = 'a'.repeat(64);
-const profile = { id: ID, name: 'Test', baseUrl: 'https://relay.example.test/v1' };
 const tool = { name: 'ping', description: 'Test tool', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } };
 const user = (value: string) => ({ role: vscode.LanguageModelChatMessageRole.User, content: [new vscode.LanguageModelTextPart(value)], name: undefined });
-function json(value: unknown) { return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } }); }
-function request(fetch: MockInstance<typeof globalThis.fetch>, index = 0): ReturnType<typeof JSON.parse> { return JSON.parse(String(fetch.mock.calls[index][1]?.body)); }
 let settings: Record<string, unknown>;
 
 beforeEach(() => {
@@ -33,13 +27,8 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 function context(apiType: ApiType, overrides: Partial<ConfiguredModel> = {}) {
-  const config = getConfig({ ...profile, apiType });
-  const routedModel = fromConfiguredModel({ id: 'model', apiType, toolCalling: true, thinking: true, ...overrides });
-  const parts: vscode.LanguageModelResponsePart[] = [];
-  return { config, routedModel, model: toChatInformation(routedModel, config, true), protocolIdentity: A,
-    messages: snapshotChatRequest([user('question')] as never), options: snapshotChatResponseOptions({ tools: [tool], toolMode: vscode.LanguageModelChatToolMode.Auto }),
-    token: { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as vscode.CancellationToken,
-    progress: { report(part: vscode.LanguageModelResponsePart) { parts.push(part); } }, parts, apiKey: 'synthetic', debug: vi.fn() };
+  return createProtocolContext(apiType, { toolCalling: true, thinking: true, ...overrides },
+    [user('question')] as never, { tools: [tool], toolMode: vscode.LanguageModelChatToolMode.Auto });
 }
 
 const signed = [

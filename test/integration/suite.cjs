@@ -520,8 +520,9 @@ async function checkLiveRequestPaths(extension) {
     assert.equal(requestTo('/v1/chat/completions').length, chatsBeforeKeyRemoval, 'A key-less request must not reach the relay.');
 
     secrets.set(entries[0][0], 'live-key');
-    await require('./rpc.cjs').checkRegisteredRequests({ provider, recorded, profiles, relayControl });
-    await require('./vision.cjs').checkVisionReplayRequests({ extension, provider, recorded, profiles });
+    const official = await require('./agentHostContract.cjs').loadOfficialAgentHost();
+    await require('./rpc.cjs').checkRegisteredRequests({ provider, recorded, profiles, relayControl, official });
+    await require('./vision.cjs').checkVisionReplayRequests({ extension, provider, recorded, profiles, official });
     assert.equal(requestTo('/v1/responses/input_tokens').length, 1,
       'RPC generation and host countTokens must not repeat the manual remote diagnostic.');
   } finally {
