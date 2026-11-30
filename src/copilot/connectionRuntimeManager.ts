@@ -503,7 +503,7 @@ export function waitForRefresh(task: Promise<void>, token?: vscode.CancellationT
       subscription = token.onCancellationRequested(() => reject(new vscode.CancellationError()));
     }
   });
-  return Promise.race([task, cancelled]).finally(() => subscription?.dispose());
+  return Promise.race([task, cancelled]).finally(() => { subscription?.dispose(); });
 }
 
 function profileIdFromSecretKey(key: string): string | undefined {

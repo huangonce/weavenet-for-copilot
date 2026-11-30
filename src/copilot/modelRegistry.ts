@@ -59,6 +59,8 @@ export async function loadAllModels(
     if (discoveredDirectory) return { models: assembleProjectedModelCatalog(config, discoveredDirectory), directory: discoveredDirectory };
   }
   const models = assembleModelCatalog(config, directory);
+  // The original failure is surfaced unchanged; callers compare it by identity.
+  // eslint-disable-next-line @typescript-eslint/only-throw-error
   if (!models.length && directoryError) throw directoryError;
   return { models, directory, ...(directoryError === undefined ? {} : { directoryError }) };
 }

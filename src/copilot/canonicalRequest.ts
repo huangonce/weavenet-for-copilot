@@ -164,7 +164,7 @@ export function snapshotChatResponseOptions(
   }
   return Object.freeze({
     ...(tools === undefined ? {} : { tools }),
-    toolMode: (rawToolMode ?? vscode.LanguageModelChatToolMode.Auto) as vscode.LanguageModelChatToolMode,
+    toolMode: rawToolMode ?? vscode.LanguageModelChatToolMode.Auto,
     ...selectedOptions,
     ...(includeEncryptedThinking === undefined ? {} : { includeEncryptedThinking }),
   });
@@ -726,9 +726,13 @@ function readDenseArray(value: unknown, subject: string, maxLength: number, allo
 }
 
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+// These accessors are read once from the intrinsic prototypes and always invoked with .call(),
+// so a hostile object cannot substitute its own byteLength/buffer implementation.
+/* eslint-disable @typescript-eslint/unbound-method */
 const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')?.get;
 const typedArrayBufferGetter = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer')?.get;
 const arrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+/* eslint-enable @typescript-eslint/unbound-method */
 
 function typedArrayByteLength(value: Uint8Array): number {
   if (!typedArrayByteLengthGetter) throw new TypeError('Typed array byteLength getter unavailable');
@@ -803,7 +807,7 @@ function assertRecordPrototype(value: unknown, subject: string): asserts value i
   assertNotProxy(value, subject);
   let prototype: object | null;
   try {
-    prototype = Object.getPrototypeOf(value);
+    prototype = Object.getPrototypeOf(value) as object | null;
   } catch {
     throw new vscode.LanguageModelError(`${subject} is dynamic and cannot be inspected safely.`);
   }

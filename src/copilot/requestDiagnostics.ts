@@ -12,18 +12,18 @@ import type {
 } from '../relay/types';
 
 export interface RequestDiagnostics {
-  onContent(): void;
-  onReasoning(): void;
-  onToolCall(): void;
-  onRefusal(): void;
-  onRequest(protocol: RelayProtocol, metadata: RequestDiagnosticsMetadata): void;
-  onRequestSettled(protocol: RelayProtocol, metadata: RequestTransportDiagnosticsMetadata): void;
-  onOpenAIFinishReason(reason: string): void;
-  onOpenAIUsage(usage: OpenAIUsage): void;
-  onClaudeUsage(usage: ClaudeUsage, responseId?: string): void;
+  onContent: () => void;
+  onReasoning: () => void;
+  onToolCall: () => void;
+  onRefusal: () => void;
+  onRequest: (protocol: RelayProtocol, metadata: RequestDiagnosticsMetadata) => void;
+  onRequestSettled: (protocol: RelayProtocol, metadata: RequestTransportDiagnosticsMetadata) => void;
+  onOpenAIFinishReason: (reason: string) => void;
+  onOpenAIUsage: (usage: OpenAIUsage) => void;
+  onClaudeUsage: (usage: ClaudeUsage, responseId?: string) => void;
   getUsage(): OpenAIUsage | undefined;
-  onResponse(protocol: RelayProtocol, status: number, contentType: string, metadata?: ResponseDiagnosticsMetadata): void;
-  onStreamEnd(protocol: RelayProtocol, terminalEvent: '[DONE]' | 'finish_reason' | 'message_stop' | 'completed' | 'incomplete'): void;
+  onResponse: (protocol: RelayProtocol, status: number, contentType: string, metadata?: ResponseDiagnosticsMetadata) => void;
+  onStreamEnd: (protocol: RelayProtocol, terminalEvent: '[DONE]' | 'finish_reason' | 'message_stop' | 'completed' | 'incomplete') => void;
   complete(): void;
   cancelled(): void;
   failed(error: unknown): void;

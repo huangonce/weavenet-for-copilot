@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const Module = require('node:module');
+// eslint-disable-next-line no-redeclare -- explicit import keeps the script independent of Node's global
 const { performance } = require('node:perf_hooks');
 const { createHash } = require('node:crypto');
 const ts = require('typescript');

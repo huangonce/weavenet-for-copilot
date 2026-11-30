@@ -357,7 +357,7 @@ export class VisionDescriptionCache {
           flight.leases += 1;
           resolve({ description, lease });
         }),
-        (error: unknown) => settle(() => reject(error)),
+        (error: unknown) => settle(() => reject(error instanceof Error ? error : new Error(String(error)))),
       );
     });
   }
@@ -405,7 +405,7 @@ export class VisionDescriptionCache {
 
   private evictToLimits(): void {
     while (this.entries.size > this.maxEntries || this.storedBytes > this.maxBytes) {
-      const oldest = this.entries.entries().next().value as [string, VisionDescriptionCacheEntry] | undefined;
+      const oldest = this.entries.entries().next().value;
       if (!oldest) break;
       this.delete(oldest[0], oldest[1]);
     }
@@ -581,7 +581,7 @@ function createVisionCancellation(
       reject(new vscode.CancellationError());
     }
   });
-  return { promise, dispose: () => disposable?.dispose() };
+  return { promise, dispose: () => { disposable?.dispose(); } };
 }
 
 function closeVisionIterator(iterator: AsyncIterator<unknown>): Promise<void> {

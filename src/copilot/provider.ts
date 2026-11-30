@@ -517,6 +517,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     return supportsImageInputForRoutedModel(binding.model, getConfig(runtime.profile));
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- a Thenable is required; throwing must reject, not throw synchronously
   async provideTokenCount(
     model: vscode.LanguageModelChatInformation,
     text: string | vscode.LanguageModelChatRequestMessage,

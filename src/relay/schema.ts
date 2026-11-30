@@ -78,7 +78,7 @@ function cloneData(value: unknown): unknown {
   return result;
 }
 
-function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: number): unknown | undefined {
+function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: number): object | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   if (Object.keys(record).some(key => UNSAFE_STRICT_SCHEMA_KEYS.has(key))) return undefined;
@@ -109,7 +109,7 @@ function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: 
     // schema at the same instance location. Do not resolve or flatten refs.
     if (Object.hasOwn(record, '$ref') || Object.hasOwn(record, 'anyOf')) return undefined;
     if (!record.properties || typeof record.properties !== 'object' || Array.isArray(record.properties)) return undefined;
-    const propertyNames = Object.keys(record.properties as Record<string, unknown>);
+    const propertyNames = Object.keys(record.properties);
     budget.properties += propertyNames.length;
     budget.stringLength += propertyNames.reduce((length, name) => length + name.length, 0);
     if (budget.properties > 5_000 || budget.stringLength > 120_000) return undefined;

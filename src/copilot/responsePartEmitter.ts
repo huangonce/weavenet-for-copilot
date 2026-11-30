@@ -116,6 +116,8 @@ export class ResponsePartEmitter {
     if (this.timerFailure === undefined) return;
     const failure = this.timerFailure;
     this.timerFailure = undefined;
+    // Rethrow whatever the timer callback produced, exactly as a synchronous flush would.
+    // eslint-disable-next-line @typescript-eslint/only-throw-error
     throw failure;
   }
 }

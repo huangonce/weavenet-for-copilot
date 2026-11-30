@@ -403,6 +403,8 @@ async function readWithAbortSignal<T>(
     return await Promise.race([
       reader.read(),
       new Promise<never>((_, reject) => {
+        // AbortSignal.reason is arbitrary by design; callers receive it unchanged.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
         onAbort = () => reject(signal.reason ?? cancellationError());
         signal.addEventListener('abort', onAbort, { once: true });
       }),

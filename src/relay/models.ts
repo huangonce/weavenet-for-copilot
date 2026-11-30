@@ -170,7 +170,7 @@ function buildTooltip(model: RoutedModel, protocolLabel: string): string {
 function pickerRates(pricing: ReferencePricing, inputBudget: number): PickerTokenRates {
   let selected: NonNullable<ReferencePricing['tiers']>[number] | undefined;
   if (Array.isArray(pricing.tiers)) {
-    for (const tier of pricing.tiers) {
+    for (const tier of pricing.tiers as readonly (NonNullable<ReferencePricing['tiers']>[number] | undefined)[]) {
       const threshold = tokenLimit(tier?.minPromptTokens);
       if (threshold && threshold <= inputBudget && (!selected || threshold > selected.minPromptTokens)) selected = tier;
     }

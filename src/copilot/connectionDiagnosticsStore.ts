@@ -198,7 +198,7 @@ function parseProbe(value: unknown, now: number): ConnectionProbeResult | undefi
     responseType: value.responseType as string | undefined,
     requestId: value.requestId as string | undefined,
     evidenceModelId: value.evidenceModelId as string | undefined,
-    termination: value.termination as ConnectionProbeResult['termination'],
+    termination: value.termination,
     failure,
     skippedReason: value.skippedReason as ConnectionProbeSkipReason | undefined,
   };

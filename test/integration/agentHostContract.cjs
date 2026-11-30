@@ -3,6 +3,7 @@
 // Runs the real MIT-licensed VS Code translation and renderer handler, not a
 // protocol replica. Only service/DI and byte-buffer dependencies are substituted.
 const assert = require('node:assert/strict');
+// eslint-disable-next-line no-redeclare -- explicit import keeps the script independent of Node's global
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -33,10 +34,12 @@ async function sourceFile(name, options) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     if (options.offline || process.env.WEAVENET_AGENT_HOST_OFFLINE === '1') {
-      throw new Error(`Pinned Agent Host source is not cached: ${filename}. Run npm run test:agent-host once online.`);
+      throw new Error(`Pinned Agent Host source is not cached: ${filename}. Run npm run test:agent-host once online.`, { cause: error });
     }
     const url = `https://raw.githubusercontent.com/microsoft/vscode/${COMMIT}/${spec.path}`;
     const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    // The ENOENT above is only the cache miss; the HTTP status is the actual failure.
+    // eslint-disable-next-line preserve-caught-error
     if (!response.ok) throw new Error(`Cannot download pinned Agent Host source (${response.status}): ${url}`);
     source = await response.text();
     verifySource(name, source);

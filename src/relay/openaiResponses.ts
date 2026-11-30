@@ -19,6 +19,7 @@ import type {
   ResponsesOutputItemFunctionCall,
   ResponsesRequest,
   ResponsesStreamEvent,
+  ResponsesUsage,
   StreamCallbacks,
   ToolCall,
 } from './types';
@@ -349,7 +350,7 @@ function flushFunctionCalls(pending: Map<number, ToolCall>, callbacks: StreamCal
 function rememberFunctionIdentity(
   state: ResponsesStreamState, index: number, itemId?: string, callId?: string, name?: string,
 ): ResponsesFunctionState {
-  const identities = state.functions ??= new Map();
+  const identities = state.functions ??= new Map<number, ResponsesFunctionState>();
   if (!identities.has(index) && identities.size >= MAX_PROTOCOL_REPLAY_ITEMS) {
     throw createRelayStreamError('Responses', 'received too many function calls');
   }
@@ -402,7 +403,7 @@ function parseResponsesEvent(value: string): ResponsesStreamEvent {
   }
 }
 
-function toOpenAIUsage(usage: ResponsesFullResponse['usage'] | ResponsesStreamEvent['usage']): OpenAIUsage | undefined {
+function toOpenAIUsage(usage: ResponsesUsage | undefined): OpenAIUsage | undefined {
   if (!usage) return undefined;
   const inputTokens = usage.input_tokens;
   const outputTokens = usage.output_tokens;

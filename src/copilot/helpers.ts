@@ -6,9 +6,15 @@ import type { ClaudeEffort, ClaudeThinking, ReasoningEffort, RoutedModel } from 
 
 export type ModelOptions = vscode.ProvideLanguageModelChatResponseOptions;
 
+/** The host types modelOptions values as any; validate them as unknown instead. */
+function hostModelOption(options: ModelOptions, name: string): unknown {
+  const value: unknown = options.modelOptions?.[name];
+  return value;
+}
+
 export function getConfiguredMaxOutputTokens(modelLimit: number | undefined, configLimit: number, options: ModelOptions): number {
   const limit = modelLimit ?? configLimit;
-  const requested = options.modelOptions?.max_tokens;
+  const requested = hostModelOption(options, 'max_tokens');
   return typeof requested === 'number' && Number.isSafeInteger(requested) && requested > 0
     ? Math.min(requested, limit) : limit;
 }
@@ -16,8 +22,8 @@ export function getConfiguredMaxOutputTokens(modelLimit: number | undefined, con
 export function getConfiguredSampling(
   config: { temperature?: number; topP?: number }, options: ModelOptions,
 ): { temperature?: number; top_p?: number } {
-  const temperature = options.modelOptions?.temperature;
-  const topP = options.modelOptions?.top_p;
+  const temperature = hostModelOption(options, 'temperature');
+  const topP = hostModelOption(options, 'top_p');
   if (typeof temperature === 'number' && Number.isFinite(temperature) && temperature >= 0 && temperature <= 2) {
     return { temperature };
   }
@@ -27,7 +33,7 @@ export function getConfiguredSampling(
 
 export function getConfiguredReasoningEffort(model: RoutedModel | undefined, options: ModelOptions): ReasoningEffort | undefined {
   if (!model?.thinking) return undefined;
-  const value = options.modelOptions?.reasoningEffort;
+  const value = hostModelOption(options, 'reasoningEffort');
   if (model.apiType === 'messages' && model.claude?.thinkingMode === 'adaptive') {
     const efforts: readonly ClaudeEffort[] = model.claude.reasoningEfforts ?? ['low', 'medium', 'high', 'max'];
     if (isClaudeEffort(value) && efforts.includes(value)) return value;

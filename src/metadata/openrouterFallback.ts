@@ -41,12 +41,12 @@ interface OpenRouterModel {
     readonly max_completion_tokens?: number;
   };
   readonly pricing?: OpenRouterRates & {
-    readonly overrides?: readonly (OpenRouterRates & { readonly min_prompt_tokens?: number })[];
+    readonly overrides?: readonly ((OpenRouterRates & { readonly min_prompt_tokens?: number }) | null | undefined)[];
   };
 }
 
 interface OpenRouterResponse {
-  readonly data?: readonly OpenRouterModel[];
+  readonly data?: readonly (OpenRouterModel | null | undefined)[];
 }
 
 interface OpenRouterCatalogEntry {
@@ -91,7 +91,7 @@ export function scheduleOpenRouterRefresh(ttlMs: number, force = false): Promise
  */
 export function parseOpenRouterResponse(payload: OpenRouterResponse): OpenRouterCatalogEntry[] {
   if (!Array.isArray(payload?.data)) throw new Error('OpenRouter catalog must contain a data array.');
-  const models = payload.data;
+  const models: readonly (OpenRouterModel | null | undefined)[] = payload.data;
   if (models.length > OPENROUTER_MAX_ENTRIES) {
     throw new Error(`OpenRouter catalog exceeds ${OPENROUTER_MAX_ENTRIES} entries`);
   }
@@ -163,11 +163,14 @@ function referenceRates(pricing: OpenRouterRates): ReferenceTokenRates | undefin
 function toReferencePricing(pricing: OpenRouterModel['pricing']): ReferencePricing | undefined {
   const base = pricing && referenceRates(pricing);
   if (!base) return undefined;
-  const tiers = Array.isArray(pricing.overrides) ? pricing.overrides.flatMap(override => {
+  // Untrusted JSON: check the shape at runtime, then use the declared element type.
+  const overrides: NonNullable<NonNullable<OpenRouterModel['pricing']>['overrides']> =
+    Array.isArray(pricing.overrides) ? pricing.overrides : [];
+  const tiers = overrides.flatMap(override => {
     const minPromptTokens = tokenLimit(override?.min_prompt_tokens);
-    const rates = minPromptTokens && referenceRates(override);
+    const rates = override && minPromptTokens && referenceRates(override);
     return rates ? [{ minPromptTokens, ...rates }] : [];
-  }) : [];
+  });
   return { currencyCode: 'USD', ...base, ...(tiers.length ? { tiers } : {}) };
 }
 

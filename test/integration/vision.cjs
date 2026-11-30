@@ -76,6 +76,8 @@ async function checkVisionReplayRequests({ extension, provider, recorded, profil
           const value = error?.[key];
           return typeof value === 'string' ? value.slice(0, 400) : typeof value === 'boolean' ? value : undefined;
         };
+        // Deliberately not attached as cause: the raw host error must never be serialized.
+        // eslint-disable-next-line preserve-caught-error
         throw new Error(`Vision RPC regression failed: ${JSON.stringify({ stage, phase, host: vscode.version,
           error: { name: field('name'), message: field('message'), code: field('code'), type: field('type'), isTrusted: field('isTrusted') },
           expectedEndpoint: '/v1/messages', requests: recorded.slice(start).map(entry => [entry.method, entry.path]),
