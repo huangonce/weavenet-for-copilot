@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 补充命令处理器、管理菜单分发、初始连接提示和严格 JSON Schema 边界的测试，`connectionCommands.ts` 语句覆盖率约 62% 提升到约 85%，`schema.ts` 提升到约 100%；覆盖率阈值同步上调，防止回退。
+- 将 visionProxy 的 UTF-8 截断工具抽到 `src/utf8.ts` 并补充直接测试；宿主私有 API 访问集中到 `src/copilot/hostApi.ts`。
 - 开发依赖更新到各自范围内的最新版本，并将 `@vscode/vsce` 升到 4.x；打包文件清单与 3.x 完全一致。开发依赖的 npm 审计提示从 26 项降到 2 项（均为打包工具的传递依赖，不进入发布包），生产依赖仍为零。
 - 声明受限模式与虚拟工作区支持：未受信任的工作区不能通过工作区设置改变 API 版本、缓存键、模型前缀、Token 上限和能力开关；新增清单测试，防止新增的可覆盖设置漏掉受限声明。
 - 启用类型感知的 ESLint 规则并清零 49 项发现；`scripts/` 与 `test/integration/` 也纳入 lint。

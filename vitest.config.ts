@@ -17,23 +17,23 @@ export default defineConfig({
       // Floors sit just below the measured project values so a real regression
       // fails the build instead of being absorbed by leftover headroom.
       thresholds: {
-        statements: 86,
-        branches: 79,
-        functions: 86,
-        lines: 90,
+        statements: 91,
+        branches: 85,
+        functions: 93,
+        lines: 94,
         // The weakest modules keep their own floor: gains elsewhere must not
         // hide a regression in the command handlers or the relay schema parser.
         'src/commands/connectionCommands.ts': {
-          statements: 61,
-          branches: 52,
-          functions: 60,
-          lines: 68,
+          statements: 83,
+          branches: 77,
+          functions: 92,
+          lines: 87,
         },
         'src/relay/schema.ts': {
-          statements: 63,
-          branches: 70,
-          functions: 95,
-          lines: 68,
+          statements: 98,
+          branches: 96,
+          functions: 100,
+          lines: 98,
         },
       },
     },

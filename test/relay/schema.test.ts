@@ -271,3 +271,44 @@ describe('strict schema subset', () => {
     expect(toStrictJsonSchema(schema(119_996))).toBeUndefined();
   });
 });
+
+describe('strict schema subset: malformed and edge inputs', () => {
+  const object = (extra: Record<string, unknown> = {}) => ({ type: 'object', properties: { a: { type: 'string' } }, required: ['a'], ...extra });
+
+  it.each([42, 'text', ['a'], null])('clones a non-object $defs or properties map %j without interpreting it', value => {
+    // sanitizeJsonSchema keeps literal data that is not a schema map.
+    expect(sanitizeJsonSchema({ type: 'object', properties: value })).toEqual({ type: 'object', properties: value });
+  });
+
+  it.each([42, 'a', { type: 'string' }, ['#/x']])('rejects a $ref that is not a string fragment pointer: %j', value => {
+    expect(toStrictJsonSchema(object({ properties: { a: { $ref: value } }, required: ['a'] }))).toBeUndefined();
+  });
+
+  it.each([42, 'a', { type: 'string' }])('rejects an enum that is not an array: %j', value => {
+    expect(toStrictJsonSchema(object({ properties: { a: { type: 'string', enum: value } }, required: ['a'] }))).toBeUndefined();
+  });
+
+  it('rejects an object schema whose $ref or anyOf siblings could add fields', () => {
+    expect(toStrictJsonSchema(object({ $ref: '#/$defs/other' }))).toBeUndefined();
+    expect(toStrictJsonSchema(object({ anyOf: [{ type: 'string' }] }))).toBeUndefined();
+  });
+
+  it('rejects a non-object or array properties value', () => {
+    expect(toStrictJsonSchema({ type: 'object', properties: 'a', required: [] })).toBeUndefined();
+    expect(toStrictJsonSchema({ type: 'object', properties: ['a'], required: [] })).toBeUndefined();
+    expect(toStrictJsonSchema({ type: 'object', required: [] })).toBeUndefined();
+  });
+
+  it('treats an object with no properties and no required list as closed and empty', () => {
+    expect(toStrictJsonSchema({ type: 'object', properties: {} })).toMatchObject({
+      type: 'object', properties: {}, required: [], additionalProperties: false,
+    });
+  });
+
+  it('rejects a $defs value that is not a map, and counts definition names toward the string limit', () => {
+    expect(toStrictJsonSchema(object({ $defs: 'nope' }))).toBeUndefined();
+    expect(toStrictJsonSchema(object({ definitions: ['x'] }))).toBeUndefined();
+    const manyNames = Object.fromEntries(Array.from({ length: 13 }, (_, index) => [`${'n'.repeat(9_999)}${index}`, { type: 'string' }]));
+    expect(toStrictJsonSchema(object({ $defs: manyNames }))).toBeUndefined();
+  });
+});

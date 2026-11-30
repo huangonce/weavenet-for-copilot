@@ -12,6 +12,7 @@ import {
   formatConnectionFailure,
   pickVisionProxyModel,
   registerConnectionCommands,
+  showInitialConnectionPrompt,
   testConnection,
   validateProfileName,
 } from '../src/commands/connectionCommands';
@@ -715,5 +716,266 @@ describe('command registration', () => {
       'weavenet-copilot.openSettings',
     ]);
     expect(disposable).toBeInstanceOf(vscode.Disposable);
+  });
+});
+
+describe('command handlers and the management menu', () => {
+  type Handler = () => unknown;
+
+  function registerAll(provider: WeaveNetChatProvider): Map<string, Handler> {
+    const handlers = new Map<string, Handler>();
+    vi.spyOn(vscode.commands, 'registerCommand').mockImplementation((id, handler) => {
+      handlers.set(id, handler as Handler);
+      return new vscode.Disposable(() => undefined);
+    });
+    registerConnectionCommands({ subscriptions: [] } as never, provider);
+    return handlers;
+  }
+
+  it('wires the simple commands straight to the provider and to VS Code', async () => {
+    configurationFixture([WORK_PROFILE]);
+    const provider = providerFixture({ showDebugLog: vi.fn() });
+    const execute = vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue(undefined);
+    const handlers = registerAll(provider);
+
+    await handlers.get('weavenet-copilot.refreshModels')!();
+    expect(provider.refreshModels).toHaveBeenCalledWith('invalidate', true);
+
+    handlers.get('weavenet-copilot.showDebugLog')!();
+    expect(provider.showDebugLog).toHaveBeenCalledOnce();
+
+    await handlers.get('weavenet-copilot.openSettings')!();
+    expect(execute).toHaveBeenCalledWith('workbench.action.openSettings', 'weavenet-copilot');
+  });
+
+  it.each([
+    ['weavenet-copilot.setRelayKey', 'Select a connection whose API key will be set'],
+    ['weavenet-copilot.clearRelayKey', 'Select a connection whose API key will be cleared'],
+    ['weavenet-copilot.editConnection', 'Select a connection to edit'],
+    ['weavenet-copilot.copyConnection', 'Select a connection to copy'],
+    ['weavenet-copilot.deleteConnection', 'Select a connection to delete'],
+  ])('%s opens the connection picker and stops when it is dismissed', async (command, placeholder) => {
+    configurationFixture([WORK_PROFILE, PERSONAL_PROFILE]);
+    const pick = vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue(undefined);
+    const provider = providerFixture();
+
+    await registerAll(provider).get(command)!();
+
+    expect(pick).toHaveBeenCalledOnce();
+    expect(pick.mock.calls[0][1]).toMatchObject({ placeHolder: placeholder });
+    expect(provider.storeRelayKey).not.toHaveBeenCalled();
+    expect(provider.clearRelayKeyForProfile).not.toHaveBeenCalled();
+  });
+
+  it('stops the management menu when it is dismissed', async () => {
+    configurationFixture([WORK_PROFILE]);
+    vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue(undefined);
+    const provider = providerFixture();
+
+    await registerAll(provider).get('weavenet-copilot.manageConnections')!();
+
+    expect(provider.refreshModels).not.toHaveBeenCalled();
+    expect(provider.testConnection).not.toHaveBeenCalled();
+  });
+
+  it('refreshes every connection from the management menu', async () => {
+    configurationFixture([WORK_PROFILE]);
+    vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue({ command: 'refresh' } as never);
+    const provider = providerFixture();
+
+    await registerAll(provider).get('weavenet-copilot.manageConnections')!();
+
+    expect(provider.refreshModels).toHaveBeenCalledWith('invalidate', true);
+  });
+
+  it('refreshes only the selected connection from the management menu', async () => {
+    configurationFixture([WORK_PROFILE, PERSONAL_PROFILE]);
+    const pick = vi.spyOn(vscode.window, 'showQuickPick')
+      .mockResolvedValueOnce({ command: 'refreshOne' } as never)
+      .mockResolvedValueOnce({ profile: PERSONAL_PROFILE } as never);
+    const provider = providerFixture();
+
+    await registerAll(provider).get('weavenet-copilot.manageConnections')!();
+
+    expect(pick).toHaveBeenCalledTimes(2);
+    expect(provider.refreshConnection).toHaveBeenCalledExactlyOnceWith(PERSONAL_ID);
+    expect(provider.refreshModels).not.toHaveBeenCalled();
+  });
+
+  it('does not refresh a connection when the picker is dismissed', async () => {
+    configurationFixture([WORK_PROFILE, PERSONAL_PROFILE]);
+    vi.spyOn(vscode.window, 'showQuickPick')
+      .mockResolvedValueOnce({ command: 'refreshOne' } as never)
+      .mockResolvedValueOnce(undefined);
+    const provider = providerFixture();
+
+    await registerAll(provider).get('weavenet-copilot.manageConnections')!();
+
+    expect(provider.refreshConnection).not.toHaveBeenCalled();
+  });
+
+  it('dispatches each registered command to its own flow', async () => {
+    const fixture = configurationFixture([WORK_PROFILE, PERSONAL_PROFILE]);
+    // Dismiss every picker/prompt: the proof is which provider method each command reaches first.
+    vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue(undefined);
+    vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue(undefined);
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined);
+    const provider = providerFixture();
+    const handlers = registerAll(provider);
+
+    await handlers.get('weavenet-copilot.addConnection')!();
+    expect(provider.promptForRelayKeyValue).not.toHaveBeenCalled();
+
+    await handlers.get('weavenet-copilot.clearAllConnections')!();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledOnce();
+    expect(provider.clearAllRelayKeys).not.toHaveBeenCalled();
+    expect(fixture.update).not.toHaveBeenCalled();
+
+    await handlers.get('weavenet-copilot.testConnection')!();
+    expect(provider.testConnection).not.toHaveBeenCalled();
+
+    await handlers.get('weavenet-copilot.compareInputTokens')!();
+    expect(provider.compareInputTokenCount).not.toHaveBeenCalled();
+
+    await handlers.get('weavenet-copilot.pickVisionProxyModel')!();
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['add', 'input', 'Connection name'],
+    ['setKey', 'quick', 'Select a connection whose API key will be set'],
+    ['clearKey', 'quick', 'Select a connection whose API key will be cleared'],
+    ['edit', 'quick', 'Select a connection to edit'],
+    ['copy', 'quick', 'Select a connection to copy'],
+    ['delete', 'quick', 'Select a connection to delete'],
+    ['clearAll', 'warning', 'Clear all 2 WeaveNet Relay connection(s)?'],
+  ] as const)('the %s menu entry opens its own prompt: %s', async (command, kind, text) => {
+    configurationFixture([WORK_PROFILE, PERSONAL_PROFILE]);
+    const quick = vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValueOnce({ command } as never).mockResolvedValue(undefined);
+    const input = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue(undefined);
+    const warning = vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue(undefined);
+    const provider = providerFixture();
+
+    await registerAll(provider).get('weavenet-copilot.manageConnections')!();
+
+    if (kind === 'quick') {
+      expect(quick).toHaveBeenCalledTimes(2);
+      expect(quick.mock.calls[1][1]).toMatchObject({ placeHolder: text });
+      expect(input).not.toHaveBeenCalled();
+      expect(warning).not.toHaveBeenCalled();
+    } else if (kind === 'input') {
+      expect(input).toHaveBeenCalledOnce();
+      expect(input.mock.calls[0][0]).toMatchObject({ prompt: text });
+      expect(quick).toHaveBeenCalledOnce();
+    } else {
+      expect(warning).toHaveBeenCalledOnce();
+      expect(warning.mock.calls[0][0]).toBe(text);
+      expect(quick).toHaveBeenCalledOnce();
+      expect(input).not.toHaveBeenCalled();
+    }
+    expect(provider.refreshModels).not.toHaveBeenCalled();
+    expect(provider.storeRelayKey).not.toHaveBeenCalled();
+  });
+
+  it('runs the test and token-comparison menu entries against their own provider methods', async () => {
+    configurationFixture([WORK_PROFILE]);
+    const quick = vi.spyOn(vscode.window, 'showQuickPick');
+    const provider = providerFixture();
+    const handler = registerAll(provider).get('weavenet-copilot.manageConnections')!;
+
+    quick.mockResolvedValueOnce({ command: 'test' } as never).mockImplementation(async items => (await items)[0] as never);
+    await handler();
+    expect(provider.testConnection).toHaveBeenCalledOnce();
+    expect(provider.compareInputTokenCount).not.toHaveBeenCalled();
+
+    provider.testConnection.mockClear();
+    quick.mockReset();
+    quick.mockResolvedValueOnce({ command: 'tokens' } as never).mockImplementation(async items => (await items)[0] as never);
+    await handler();
+    expect(provider.getTokenCountingModels).toHaveBeenCalled();
+    expect(provider.testConnection).not.toHaveBeenCalled();
+  });
+  it('runs the metadata and vision menu entries against their own services', async () => {
+    configurationFixture([WORK_PROFILE], { metadataRefreshHours: 2 });
+    const refresh = vi.spyOn(openrouterFallback, 'scheduleOpenRouterRefresh').mockReturnValue(undefined);
+    const quick = vi.spyOn(vscode.window, 'showQuickPick')
+      .mockResolvedValueOnce({ command: 'metadata' } as never)
+      .mockResolvedValueOnce({ command: 'vision' } as never)
+      .mockResolvedValue(undefined);
+    const provider = providerFixture({ getVisionProxyCandidates: vi.fn().mockResolvedValue([]) });
+    const handler = registerAll(provider).get('weavenet-copilot.manageConnections')!;
+
+    await handler();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(2 * 3_600_000, true);
+
+    await handler();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(quick).toHaveBeenCalledTimes(2);
+  });
+  it('offers every management action exactly once', async () => {
+    configurationFixture([WORK_PROFILE]);
+    const pick = vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValue(undefined);
+
+    await registerAll(providerFixture()).get('weavenet-copilot.manageConnections')!();
+
+    const commands = (pick.mock.calls[0][0] as unknown as { command: string }[]).map(item => item.command);
+    expect(commands).toEqual(['add', 'refresh', 'refreshOne', 'setKey', 'clearKey', 'edit', 'copy', 'test', 'tokens', 'delete', 'clearAll', 'metadata', 'vision']);
+    expect(new Set(commands).size).toBe(commands.length);
+  });
+});
+
+describe('initial connection prompt', () => {
+  function context(prompted = false) {
+    const store = new Map<string, unknown>(prompted ? [['weavenet-copilot.addConnectionPrompted', true]] : []);
+    return {
+      store,
+      globalState: {
+        get: <T>(key: string) => store.get(key) as T | undefined,
+        update: vi.fn(async (key: string, value: unknown) => { store.set(key, value); }),
+      },
+    };
+  }
+
+  it('asks once when there are no connections and starts the add flow on request', async () => {
+    configurationFixture([]);
+    const ctx = context();
+    const info = vi.spyOn(vscode.window, 'showInformationMessage').mockResolvedValue('Add Relay Connection' as never);
+    const execute = vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue(undefined);
+
+    await showInitialConnectionPrompt(ctx as never);
+
+    expect(info).toHaveBeenCalledOnce();
+    expect(ctx.store.get('weavenet-copilot.addConnectionPrompted')).toBe(true);
+    expect(execute).toHaveBeenCalledExactlyOnceWith('weavenet-copilot.addConnection');
+  });
+
+  it('does not start the add flow when the notification is dismissed', async () => {
+    configurationFixture([]);
+    vi.spyOn(vscode.window, 'showInformationMessage').mockResolvedValue(undefined);
+    const execute = vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue(undefined);
+
+    await showInitialConnectionPrompt(context() as never);
+
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('never asks again after the first prompt', async () => {
+    configurationFixture([]);
+    const info = vi.spyOn(vscode.window, 'showInformationMessage');
+
+    await showInitialConnectionPrompt(context(true) as never);
+
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it('does not ask when a connection already exists', async () => {
+    configurationFixture([WORK_PROFILE]);
+    const ctx = context();
+    const info = vi.spyOn(vscode.window, 'showInformationMessage');
+
+    await showInitialConnectionPrompt(ctx as never);
+
+    expect(info).not.toHaveBeenCalled();
+    expect(ctx.globalState.update).not.toHaveBeenCalled();
   });
 });
