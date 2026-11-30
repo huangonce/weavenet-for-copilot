@@ -82,6 +82,15 @@ apiType: 'chat-completions' as const });
     expect(models[0].metadataSources?.imageInput).toBeUndefined();
   });
 
+  it('preserves a relay window when a model alias also matches a larger public window', () => {
+    vi.spyOn(metadata, 'enrichModelsWithOpenRouter').mockImplementation(models => models.map(model => ({
+      ...model, contextWindow: model.contextWindow ?? 1_050_000,
+    })));
+    const config = getConfig({ ...PROFILE, models: [{ id: 'astra', name: 'Work Astra' }] });
+    const directory = [toRoutedModel({ id: 'astra', context_length: 256_000 }, 'responses')];
+    expect(assembleModelCatalog(config, directory)).toMatchObject([{ name: 'Work Astra', contextWindow: 256_000 }]);
+  });
+
   it('retains the directory snapshot and fixed models when discovery fails', async () => {
     vi.spyOn(RelayClient.prototype, 'listModels').mockResolvedValueOnce({ data: [{ id: 'available' }] }).mockRejectedValueOnce(new Error('offline'));
     const config = getConfig({ ...PROFILE, models: [{ id: 'fixed', apiType: 'responses', toolCalling: true }] });

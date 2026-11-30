@@ -63,7 +63,7 @@ export interface ExtensionConfig {
   modelNamePrefix: string;
   includeModels: RegExp[];
   excludeModels: RegExp[];
-  maxInputTokens: number;
+  maxInputTokens: number | null;
   maxOutputTokens: number;
   sendMaxTokens: boolean;
   supportsToolCalling: boolean;
@@ -101,10 +101,10 @@ export function getConfig(profile?: ConnectionProfile): ExtensionConfig {
     requestTimeoutMs: clamp(config.get<number>('requestTimeoutSeconds') ?? 120, 5, 300) * 1000,
     streamIdleTimeoutMs: clamp(config.get<number>('streamIdleTimeoutSeconds') ?? 90, 10, 600) * 1000,
     debug: config.get<boolean>('debug') ?? false,
-    modelNamePrefix: (config.get<string>('modelNamePrefix') ?? 'WeaveNet').trim() || 'WeaveNet',
+    modelNamePrefix: config.get<string>('modelNamePrefix')?.trim() || '[WN]',
     includeModels: compileRegexList(profile?.includeModels ?? []),
     excludeModels: compileRegexList(profile?.excludeModels ?? []),
-    maxInputTokens: tokenLimit(config.get<number>('maxInputTokens')) ?? 128000,
+    maxInputTokens: tokenLimit(config.get<number | null>('maxInputTokens')) ?? null,
     maxOutputTokens: tokenLimit(config.get<number>('maxOutputTokens')) ?? 16384,
     sendMaxTokens: config.get<boolean>('sendMaxTokens') ?? false,
     supportsToolCalling: config.get<boolean>('supportsToolCalling') ?? true,

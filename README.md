@@ -64,7 +64,7 @@ Base URL 是 API 根路径，例如 `https://relay.example.com/v1`。远程 Rela
 - `toolCalling`：工具调用支持。
 - `imageInput`：原生图片输入支持。明确的 `false` 可关闭来自公开目录的视觉声明。
 - `thinking`：推理支持；模型选择器可以显示思考工作量。Agent Host 通过 provider 的 `modelConfiguration.reasoningEffort` 传递选择值。该配置也可能包含 schema 默认值，因此有效的逐请求 `modelOptions.reasoningEffort` 优先，其次使用宿主配置，最后使用模型默认；非法值不覆盖有效的回退值。
-- `contextWindow`：已知的输入加输出总窗口；插件会从中预留输出空间。它是静态预算元数据，不创建上下文档位控件。
+- `contextWindow`：已知的输入加输出总窗口。扩展先预留输出空间，再计算可选的最大输入预算。
 - `maxInputTokens` / `maxOutputTokens`：向宿主声明的输入、输出上限；请按上游实际限制填写并预留输出空间。
 - `openai`：已验证的 OpenAI 请求能力，例如 `tokenLimitField`、`strictTools`、`parallelToolCalls`、`developerRole`、`clientRequestId`、`reasoningEfforts`、`defaultReasoningEffort`。
 
@@ -76,7 +76,9 @@ Base URL 是 API 根路径，例如 `https://relay.example.com/v1`。远程 Rela
 
 宿主逐请求传来的 `modelOptions.max_tokens` 会作为输出上限，并夹在当前模型输出容量内；显式限制不受 `sendMaxTokens: false` 默认值吞掉，但仍遵守接口的 `tokenLimitField: "omit"` 和已明确选择的旧图片兼容策略。逐请求 `temperature` / `top_p` 优先于静态配置，仍受模型采样能力和 Claude API 版本约束；同时传入时只采用 temperature。它们是生成参数，不改变宿主输入预算或上下文档位。
 
-输入 token 全局硬上限为 `maxInputTokens`，默认 128000；输出默认值为 `maxOutputTokens`，默认 16384。之前的“上下文大小”档位已移除：它在不同 API 上不能一致生效。需要限制上下文时使用明确的输入、输出上限。若 Relay 或 OpenRouter 提供总窗口，向宿主声明的输入加输出不会超过该窗口。
+在支持上下文选择的 Copilot Chat 模型菜单中，可用输入超过 128,000 tokens 时会出现“上下文大小”。默认档保留 128,000 输入，最大档受模型容量、手动输入上限和 **1,000,000 tokens 总窗口**共同限制。默认档和最大档之间可容纳 512,000 tokens 时，会增加 **512K** 档位。档位标签包含预留输出，例如总窗口为 1,050,000、预留输出为 128,000 的模型可选 **256K、512K、1M**，分别允许 128,000、384,000、872,000 个输入 token。
+
+全局 `weavenet-copilot.maxInputTokens` 默认为 `null`，让模型声明决定上限；缺少输入和总窗口信息时使用 128,000 输入。已明确设置的全局或模型输入上限仍会限制可选档位。未提供输出上限的模型使用全局 `maxOutputTokens`，默认 16,384。通过独立 Agent Host 使用 BYOK 时，档位选择取决于该宿主的支持；可用全局或模型输入上限固定预算。
 
 ## 模型参数能力与安全默认
 
@@ -159,7 +161,7 @@ OpenAI 的 `openai.sampling: true` 明确允许采样，false 明确关闭；`sa
 
 `modelMetadataEnabled` 默认开启，使用 OpenRouter 公开目录补充 Relay 缺失的图片、工具、推理能力和参考价格。关闭后既不刷新公开目录，也不使用已缓存的公开元数据，只读取 Relay 和模型声明。`metadataRefreshHours` 控制缓存刷新间隔；管理菜单可手动刷新。
 
-用户配置与 Relay 元数据优先；无法确认的能力保持关闭。参考价格不是 Relay 实际扣费，应以 Relay 的用量日志为准。公开目录也不能证明某条具体 Relay 路由接受相同功能，必要时用模型覆盖关闭能力。
+用户配置与 Relay 元数据优先；无法确认的能力保持关闭。若公开目录提供分档价格，价格详情显示所选档位输入上限对应的每百万 token 参考价。实际计费取决于本次提示长度和 Relay 的定价，以 Relay 的用量日志为准。必要时可用模型覆盖关闭该 Relay 不支持的能力。
 
 元数据服务返回损坏的响应结构时保留已有缓存；合法的 `data: []` 仍表示空目录。缺失、空值、非法类型和溢出的价格保持未知，只有明确的零价才显示为零。
 
@@ -190,7 +192,7 @@ Copilot 的 Agent 模式只会提供声明了工具调用的模型。WeaveNet �
 - 旧 `activeProfile` 和 `openaiApiStrategy` 成功迁移后清除；失败会回滚普通设置，密钥不会因本次迁移删除。
 - 已使用当前格式的配置不会因为运行时归一化而自动写回。迁移只转换已知旧字段，保留无效模型、未知字段和未完成条目；运行时仅跳过不能安全使用的声明，其他模型和连接继续加载。
 - 旧 `route`、`protocol`、`openaiApi` 的解释只在迁移边界发生；运行时统一使用 `apiType`。凭据和配置匹配的 v2 快照转为单目录 v3，无法验证身份的 v1 不恢复。原 v2 记录在目录保留成功前不会删除；迁移保留的旧记录由之后的成功目录刷新清理。
-- `contextWindows` 和 `openai.contextWindow` 不再产生上下文控件或私有请求参数。
+- 当前上下文档位由模型预算生成。旧配置中的 `contextWindows` 与 `openai.contextWindow` 已停用。
 - 旧全局工具开关和视觉正则暂时保留为废弃兼容项；新配置使用模型级能力。
 
 协议改变后建议新开会话，避免旧协议的工具或推理历史被带到另一种 API。使用管理菜单删除连接会同时删除其 API Key。手动从设置中删除连接不会回收 SecretStorage 中的密钥；激活时的迁移会清理遗留的按名称旧条目，运行时也只读取按连接 UUID 保存的密钥，因此残留的旧密钥不会被同名的其他连接沿用，需要重新填写密钥。
@@ -295,6 +297,6 @@ npm run package:list
 
 新增、编辑和刷新不增加确认步骤；删除连接及密钥保留一次确认。输入校验、跨连接身份校验、工具批次完整性、取消/超时和持久化回滚仍负责各自实际边界。兼容处理限于已有配置迁移、明确选择的旧网关格式和已知宿主能力差异，不根据模糊失败猜测协议或追加生成请求。
 
-运行时宿主选项只使用当前公开的 `modelOptions`，不再读取 `modelConfiguration` / `configuration` 别名；旧默认连接入口、重复函数包装和无调用的辅助函数已移除。最早期全局连接格式不再在启动时自动重置或删除，其值不参与当前连接读取；清空连接命令仍保留遗留密钥清理。已有连接/密钥/目录的升级迁移与旧会话读取仍用于保留用户数据；全局能力设置和显式 `legacy-relay` 仍有实际行为，不能视为无调用代码。
+运行时从 `modelConfiguration` 读取模型选择器的 `reasoningEffort` 和 `contextSize`，从 `modelOptions` 读取逐请求参数。有效的逐请求思考档位优先。旧默认连接入口、重复函数包装和无调用的辅助函数已移除。最早期全局连接格式不再在启动时自动重置或删除，其值不参与当前连接读取；清空连接命令仍保留遗留密钥清理。已有连接/密钥/目录的升级迁移与旧会话读取仍用于保留用户数据；全局能力设置和显式 `legacy-relay` 仍有实际行为，不能视为无调用代码。
 
 本项目保留针对多 Relay 的直接 API 适配。这是基于现有兼容性与资源约束的工程选择。官方 [OpenAI TypeScript SDK](https://developers.openai.com/api/reference/typescript) 和 [Anthropic TypeScript SDK](https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/typescript) 均提供流式和取消能力，也默认重试部分失败请求；将来采用 SDK 时需显式配置重试、超时和日志，并继续保留本项目的字节边界与错误脱敏。不能通过 [Anthropic 的 OpenAI 兼容层](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) 统一三种协议，因为该兼容层不支持 Claude prompt caching 和原生 thinking 输出。

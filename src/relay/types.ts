@@ -54,12 +54,16 @@ export interface ModelMetadataSources {
   referencePricing?: ModelMetadataSource;
 }
 
-export interface ReferencePricing {
-  readonly currencyCode: 'USD';
+export interface ReferenceTokenRates {
   readonly inputPer1M?: number;
   readonly outputPer1M?: number;
   readonly cacheHitPer1M?: number;
   readonly cacheCreationPer1M?: number;
+}
+
+export interface ReferencePricing extends ReferenceTokenRates {
+  readonly currencyCode: 'USD';
+  readonly tiers?: readonly (ReferenceTokenRates & { readonly minPromptTokens: number })[];
 }
 
 export type ModelMetadataSource =

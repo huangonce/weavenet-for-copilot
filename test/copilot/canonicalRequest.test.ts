@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { LanguageModelThinkingPart } from '../support/vscode.mock';
 import {
@@ -308,6 +308,22 @@ describe('canonical response options snapshot', () => {
   it('falls back to host configuration when direct effort is invalid', () => {
     expect(snapshotChatResponseOptions({ modelOptions: { reasoningEffort: 'invalid' },
       modelConfiguration: { reasoningEffort: 'low' } } as never).modelOptions).toEqual({ reasoningEffort: 'low' });
+  });
+
+  it.each([undefined, 0, -1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '128000'])(
+    'ignores an invalid host context size %s', contextSize => {
+      expect(snapshotChatResponseOptions({ modelConfiguration: { contextSize } } as never))
+        .toEqual({ toolMode: vscode.LanguageModelChatToolMode.Auto });
+    },
+  );
+
+  it('keeps the selected host context size separate from upstream request options', () => {
+    const getContextSize = vi.fn(() => 128_000);
+    const modelConfiguration = { get contextSize() { return getContextSize(); } };
+    const modelOptions = { max_tokens: 2_048, get contextSize(): never { throw new Error('private option'); } };
+    const result = snapshotChatResponseOptions({ modelConfiguration, modelOptions } as never);
+    expect(getContextSize).toHaveBeenCalledOnce();
+    expect(result).toEqual({ toolMode: vscode.LanguageModelChatToolMode.Auto, contextSize: 128_000, modelOptions: { max_tokens: 2_048 } });
   });
 
   it('prefers explicit LM options over host defaults, not the internal configuration alias', () => {

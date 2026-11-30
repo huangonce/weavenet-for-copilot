@@ -207,7 +207,7 @@ describe('connection pool model refresh', () => {
     await provider.refreshModels('invalidate');
     releaseKey('work-key');
 
-    await expect(enumeration).resolves.toEqual([expect.objectContaining({ name: 'WeaveNet New name', capabilities: expect.objectContaining({ toolCalling: true }) })]);
+    await expect(enumeration).resolves.toEqual([expect.objectContaining({ name: '[WN] New name', capabilities: expect.objectContaining({ toolCalling: true }) })]);
   });
 
   it.each(['remove key', 'replace key', 'change endpoint'] as const)('invalidates old connection tests before further probes after %s', async change => {
@@ -2367,6 +2367,28 @@ apiType: 'responses' as const }],
     );
 
     expect(stream).toHaveBeenCalledOnce();
+  });
+
+  it.each([[512, 128], [8_192, 512]])('bounds proxy captions by the selected and advertised input budgets, selection=%i', async (contextSize, captionTokens) => {
+    const { provider, model } = await readyProvider(openAIModel, {
+      maxInputTokens: 2_048,
+      visionProxyEnabled: true,
+      visionProxyModel: 'copilot/gpt-4o',
+    });
+    const describe = vi.fn(async (messages: readonly vscode.LanguageModelChatMessage[]) => {
+      expect(JSON.stringify(messages)).toContain(`within approximately ${captionTokens} tokens`);
+      return { stream: (async function* () { yield new vscode.LanguageModelTextPart('A settings panel.'); }()) };
+    });
+    vi.spyOn(vscode.lm, 'selectChatModels').mockResolvedValue([{
+      vendor: 'copilot', id: 'gpt-4o', capabilities: { imageInput: true }, sendRequest: describe,
+    } as never]);
+    const stream = vi.spyOn(RelayClient.prototype, 'streamChatCompletion').mockResolvedValue(undefined);
+    await provider.provideLanguageModelChatResponse(model,
+      [vscode.LanguageModelChatMessage.User([new vscode.LanguageModelDataPart(new Uint8Array([9]), 'image/png')])],
+      { modelConfiguration: { contextSize } } as never, progress(), token);
+    expect(describe).toHaveBeenCalledOnce();
+    expect(stream).toHaveBeenCalledOnce();
+    expect(stream.mock.calls[0][0]).not.toHaveProperty('contextSize');
   });
 
   it('orders vision-proxy descriptions after matching tool outputs', async () => {

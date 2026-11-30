@@ -1,4 +1,24 @@
 {
+  "Claude native": "Claude 原生 API",
+  "OpenAI compatible": "兼容 OpenAI API",
+  "API key required": "需要 API 密钥",
+  "Set an API key for this connection in WeaveNet.": "请在 WeaveNet 中为此连接设置 API 密钥。",
+  "Reasoning effort": "思考工作量",
+  "Disable model reasoning when supported": "在模型支持时关闭推理",
+  "Minimal reasoning for the lowest latency": "尽量减少推理，获得最短响应时间",
+  "Faster responses with less reasoning": "减少推理，更快获得回复",
+  "Balanced reasoning and speed": "平衡推理深度与响应速度",
+  "Greater reasoning depth but slower": "深入推理，响应稍慢",
+  "Extra reasoning depth for complex tasks": "为复杂任务提供更深入的推理",
+  "Maximum reasoning budget": "使用模型允许的最大推理预算",
+  "owned by {0}": "模型所有者为 {0}",
+  "from your relay": "来自你的中转站",
+  "public reference pricing": "公开参考价格",
+  "{0}, {1}": "{0}，{1}",
+  "{0} via {1}": "{0}（{1}）",
+  "Prices are public estimates from OpenRouter. Your relay may charge different rates.": "价格参考自 OpenRouter 的公开报价，实际费用以中转站为准。",
+  "Context size": "上下文大小",
+  "{0} input tokens, {1} reserved for output": "输入 {0} 个 token，为输出预留 {1} 个 token",
   "$(add) Add Relay Connection": "$(add) 添加 Relay 连接",
   "$(beaker) Test Connection": "$(beaker) 测试连接",
   "$(check) WeaveNet · {0} connections · {1} models": "$(check) WeaveNet · {0} 个连接 · {1} 个模型",
@@ -133,5 +153,7 @@
   "Input token comparison failed: {0}": "输入 Token 计数对照失败：{0}",
   "The model endpoint returned an HTML page instead of JSON. Check the API Base URL (for example, include /v1) and whether a login or gateway page intercepted the request.": "模型端点返回了 HTML 网页而不是 JSON。请检查 API Base URL（例如是否包含 /v1），以及请求是否被登录页或网关页面拦截。",
   "The model endpoint returned an empty response instead of JSON.": "模型端点返回了空响应，而不是 JSON。",
-  "The model endpoint returned malformed JSON. Check the Relay response format.": "模型端点返回的 JSON 格式无效。请检查 Relay 的响应格式。"
+  "The model endpoint returned malformed JSON. Check the Relay response format.": "模型端点返回的 JSON 格式无效。请检查 Relay 的响应格式。",
+  "unavailable": "暂无报价",
+  "{0}. Reference rates in USD per million tokens (input {1}, output {2}, cache read {3}, cache write {4}).": "{0}。每百万 token 的参考价（美元）：输入 {1}，输出 {2}，缓存读取 {3}，缓存写入 {4}。"
 }

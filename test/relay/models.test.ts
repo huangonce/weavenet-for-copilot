@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import * as localization from '../../src/l10n';
 import type { ExtensionConfig } from '../../src/config/config';
 import { assignUniquePickerIds, filterModels, fromConfiguredModel, supportsImageInputForModel, modelTokenBudget, toChatInformation, toRoutedModel } from '../../src/relay/models';
 
@@ -15,7 +17,7 @@ function extensionConfig(overrides: Partial<ExtensionConfig> = {}): ExtensionCon
     requestTimeoutMs: 100,
     streamIdleTimeoutMs: 100,
     debug: false,
-    modelNamePrefix: 'WeaveNet',
+    modelNamePrefix: '[WN]',
     includeModels: [],
     excludeModels: [],
     maxInputTokens: 100_000,
@@ -163,13 +165,47 @@ apiType: 'messages' as const });
     expect(supportsImageInputForModel('disabled-vision-model', config)).toBe(false);
     expect(toChatInformation(models[1], config, true)).toMatchObject({
       id: 'a-vision',
-      name: 'WeaveNet a-vision',
+      name: '[WN] a-vision',
       detail: 'OpenAI compatible, from your relay',
       capabilities: { toolCalling: true, imageInput: true },
     });
     expect(toChatInformation(models[1], config, false)).toMatchObject({
       detail: 'API key required',
     });
+  });
+
+  it('localizes model details and reasoning descriptions while keeping the effort labels in English', () => {
+    const model = {
+      ...fromConfiguredModel({ id: 'demo', thinking: true, apiType: 'responses',
+        openai: { reasoningEfforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] } }),
+      owned_by: 'Example', referencePricing: { currencyCode: 'USD' as const, inputPer1M: 1 },
+    };
+    const config = extensionConfig();
+    const source = { name: 'Work', host: 'relay.example.test' };
+    expect(toChatInformation(model, config, true, source).configurationSchema).toMatchObject({
+      properties: { reasoningEffort: { title: 'Reasoning effort', enumItemLabels: ['None', 'Minimal', 'Low', 'Medium', 'High', 'Extra High', 'Max'] } },
+    });
+    const bundle: Record<string, string> = JSON.parse(readFileSync('l10n/bundle.l10n.zh-cn.json', 'utf8'));
+    const translation = vi.spyOn(localization, 't').mockImplementation((message, ...args) =>
+      (bundle[message] ?? message).replace(/\{(\d+)\}/gu, (_, index: string) => String(args[Number(index)])));
+    try {
+      const info = toChatInformation(model, config, true, source);
+      expect(info.detail).toBe('兼容 OpenAI API，模型所有者为 Example，Work (relay.example.test)，公开参考价格');
+      expect(info.tooltip).toBe('demo（兼容 OpenAI API）\n价格参考自 OpenRouter 的公开报价，实际费用以中转站为准。');
+      expect(info.configurationSchema).toMatchObject({ properties: { reasoningEffort: {
+        title: '思考工作量',
+        enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+        enumItemLabels: ['None', 'Minimal', 'Low', 'Medium', 'High', 'Extra High', 'Max'],
+        enumDescriptions: expect.arrayContaining(['平衡推理深度与响应速度']),
+      } } });
+      expect(toChatInformation(fromConfiguredModel({ id: 'claude', apiType: 'messages' }), config, true))
+        .toMatchObject({ detail: 'Claude 原生 API，来自你的中转站', tooltip: 'claude（Claude 原生 API）' });
+      expect(toChatInformation(model, config, false)).toMatchObject({
+        detail: '需要 API 密钥', tooltip: '请在 WeaveNet 中为此连接设置 API 密钥。',
+      });
+    } finally {
+      translation.mockRestore();
+    }
   });
 
   it('advertises opt-in proxy vision in the picker without changing native model capability', () => {
@@ -221,6 +257,35 @@ apiType: 'chat-completions' as const }).catalogSource).toBe('configured');
 
 
 describe('documented input and output token budgets', () => {
+  it('offers standard and full context, reserving output in both picker labels', () => {
+    const model = toRoutedModel({ id: 'large', context_length: 1_050_000, max_completion_tokens: 128_000,
+      capabilities: { reasoning: true } }, 'responses');
+    const info = toChatInformation(model, extensionConfig({ maxInputTokens: null }), true);
+    expect(info).toMatchObject({ maxInputTokens: 872_000, maxOutputTokens: 128_000, configurationSchema: { properties: {
+      contextSize: { type: 'number', group: 'tokens', enum: [128_000, 384_000, 872_000], default: 128_000, enumItemLabels: ['256K', '512K', '1M'] },
+      reasoningEffort: { group: 'navigation' },
+    } } });
+  });
+
+  it('respects explicit input limits and offers only supported budgets', () => {
+    const model = fromConfiguredModel({ id: 'limited', maxInputTokens: 350_000, maxOutputTokens: 32_000 });
+    expect(toChatInformation(model, extensionConfig({ maxInputTokens: 200_000 }), true)).toMatchObject({
+      maxInputTokens: 200_000, configurationSchema: { properties: { contextSize: { enum: [128_000, 200_000] } } },
+    });
+    expect(toChatInformation(model, extensionConfig(), true).configurationSchema).toBeUndefined();
+    const unknown = toChatInformation(fromConfiguredModel({ id: 'unknown' }), extensionConfig({ maxInputTokens: null }), true);
+    expect(unknown.maxInputTokens).toBe(128_000);
+    expect(unknown.configurationSchema).toBeUndefined();
+  });
+
+  it('caps independent limits even without a known shared window and keeps a single 512K boundary', () => {
+    const model = fromConfiguredModel({ id: 'large', maxInputTokens: 2_000_000, maxOutputTokens: 128_000 });
+    expect(modelTokenBudget(model, extensionConfig({ maxInputTokens: null }))).toEqual({ maxInputTokens: 872_000, maxOutputTokens: 128_000 });
+    const picker = toChatInformation(model, extensionConfig({ maxInputTokens: 384_000 }), true);
+    expect(picker.configurationSchema).toMatchObject({ properties: { contextSize: { enum: [128_000, 384_000], enumItemLabels: ['256K', '512K'] } } });
+    expect(modelTokenBudget({ ...model, maxOutputTokens: 2_000_000 }, extensionConfig())).toEqual({ maxInputTokens: 1, maxOutputTokens: 999_999 });
+  });
+
   it('reserves output space in the shared context window', () => {
     const model = toRoutedModel({ id: 'small', context_length: 8192, max_completion_tokens: 4096 }, 'chat-completions');
     expect(modelTokenBudget(model, extensionConfig())).toEqual({ maxInputTokens: 4096, maxOutputTokens: 4096 });

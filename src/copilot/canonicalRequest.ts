@@ -5,6 +5,7 @@ import type { ProtocolReplayState } from '../relay/replayState';
 import { MAX_PROTOCOL_REPLAY_BYTES, MAX_PROTOCOL_REPLAY_ITEMS, PROTOCOL_REPLAY_METADATA_KEY } from '../relay/replayState';
 import { isVisionReplayState, MAX_VISION_REPLAY_BYTES, VISION_REPLAY_METADATA_KEY } from '../relay/visionReplay';
 import type { VisionReplayState } from '../relay/visionReplay';
+import { tokenLimit } from '../relay/tokenLimits';
 
 const SYSTEM_ROLE = 3;
 // Long agent sessions need far more than 512 messages; the total text, tool JSON
@@ -101,6 +102,7 @@ export interface CanonicalChatResponseOptions {
   readonly tools?: readonly vscode.LanguageModelChatTool[];
   readonly toolMode: vscode.LanguageModelChatToolMode;
   readonly modelOptions?: Readonly<Record<string, unknown>>;
+  readonly contextSize?: number;
   readonly includeEncryptedThinking?: boolean;
 }
 
@@ -155,7 +157,7 @@ export function snapshotChatResponseOptions(
   ) {
     throw new vscode.LanguageModelError('The response tool mode is invalid and cannot be sent safely.');
   }
-  const modelOptions = snapshotSelectedModelOptions(rawOptions);
+  const selectedOptions = snapshotSelectedModelOptions(rawOptions);
   const includeEncryptedThinking = readHostProperty(rawOptions, 'includeEncryptedThinking', 'The response options');
   if (includeEncryptedThinking !== undefined && typeof includeEncryptedThinking !== 'boolean') {
     throw new vscode.LanguageModelError('The response includeEncryptedThinking option must be a boolean.');
@@ -163,7 +165,7 @@ export function snapshotChatResponseOptions(
   return Object.freeze({
     ...(tools === undefined ? {} : { tools }),
     toolMode: (rawToolMode ?? vscode.LanguageModelChatToolMode.Auto) as vscode.LanguageModelChatToolMode,
-    ...(modelOptions === undefined ? {} : { modelOptions }),
+    ...selectedOptions,
     ...(includeEncryptedThinking === undefined ? {} : { includeEncryptedThinking }),
   });
 }
@@ -639,8 +641,9 @@ function jsonStringBytes(value: string): number {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
-function snapshotSelectedModelOptions(options: object): Readonly<Record<string, unknown>> | undefined {
+function snapshotSelectedModelOptions(options: object): Pick<CanonicalChatResponseOptions, 'modelOptions' | 'contextSize'> {
   const selected: Record<string, unknown> = {};
+  let contextSize: number | undefined;
   for (const name of ['modelConfiguration', 'modelOptions'] as const) {
     const container = readHostProperty(options, name, 'The response options');
     if (container === undefined || container === null) continue;
@@ -652,7 +655,10 @@ function snapshotSelectedModelOptions(options: object): Readonly<Record<string, 
     if (typeof effort === 'string' && ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
       selected.reasoningEffort = effort;
     }
-    if (name !== 'modelOptions') continue;
+    if (name === 'modelConfiguration') {
+      contextSize = tokenLimit(readHostProperty(container, 'contextSize', subject));
+      continue;
+    }
     for (const key of ['max_tokens', 'temperature', 'top_p'] as const) {
       const value = readHostProperty(container, key, subject);
       if (typeof value !== 'number' || !Number.isFinite(value)) continue;
@@ -660,7 +666,10 @@ function snapshotSelectedModelOptions(options: object): Readonly<Record<string, 
         : value >= 0 && value <= (key === 'temperature' ? 2 : 1)) selected[key] = value;
     }
   }
-  return Object.keys(selected).length ? Object.freeze(selected) : undefined;
+  return {
+    ...(contextSize === undefined ? {} : { contextSize }),
+    ...(Object.keys(selected).length ? { modelOptions: Object.freeze(selected) } : {}),
+  };
 }
 
 function binaryByteLength(value: unknown, subject: string): number {

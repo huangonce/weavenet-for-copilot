@@ -21,8 +21,8 @@ export function assembleModelCatalog(config: ExtensionConfig, directory: readonl
 
 function assembleProjectedModelCatalog(config: ExtensionConfig, directory: readonly RoutedModel[]): RoutedModel[] {
   const combined = [...directory, ...config.models.map(model => fromConfiguredModel(model, config.apiType))];
-  const enriched = config.modelMetadataEnabled ? enrichModelsWithOpenRouter(combined) : combined;
-  return assignUniquePickerIds(dedupeModels(filterModels(enriched, config)));
+  const merged = dedupeModels(filterModels(combined, config));
+  return assignUniquePickerIds(config.modelMetadataEnabled ? enrichModelsWithOpenRouter(merged) : merged);
 }
 
 /** Discovery only reads /models and replaces the directory on success. */

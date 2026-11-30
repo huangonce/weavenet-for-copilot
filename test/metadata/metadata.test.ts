@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type * as vscode from 'vscode';
+import * as vscode from 'vscode';
 import type { RoutedModel } from '../../src/relay/types';
+import { getConfig } from '../../src/config/config';
+import { toChatInformation } from '../../src/relay/models';
 import {
   _resetMetadataCacheForTests,
   getCachedData,
@@ -174,6 +176,99 @@ describe('metadata safety', () => {
     expect(models[0].referencePricing).toEqual({ currencyCode: 'USD', inputPer1M: 0, outputPer1M: 0,
       cacheHitPer1M: 2, cacheCreationPer1M: 1 });
     expect(models[1].referencePricing).toMatchObject({ currencyCode: 'USD', inputPer1M: undefined, outputPer1M: 4 });
+  });
+
+  it('scales decimal and scientific-notation rates without binary multiplication artifacts', () => {
+    const [entry] = parseOpenRouterResponse({ data: [{ id: 'vendor/model', pricing: {
+      prompt: '0.0000004', completion: '2.345678901234567e-6',
+      input_cache_read: '4E-7', input_cache_write: '3e-330',
+    } }] });
+    expect(entry.referencePricing).toEqual({
+      currencyCode: 'USD', inputPer1M: 0.4, outputPer1M: 2.345678901234567,
+      cacheHitPer1M: 0.4, cacheCreationPer1M: Number.MIN_VALUE,
+    });
+  });
+
+  it('shows clean numeric prices from an old cached catalog in both picker price formats', () => {
+    const data = [{ id: 'model', fullId: 'vendor/model', referencePricing: {
+      currencyCode: 'USD', inputPer1M: 4, outputPer1M: 24,
+      cacheHitPer1M: 0.39999999999999997, cacheCreationPer1M: 1.23456789e-12,
+    } }];
+    initMetadataCache(contextWith({ 'weavenet.metadata.openrouter.v4': { data, fetchedAt: Date.now() } }) as unknown as vscode.ExtensionContext);
+    const [model] = enrichModelsWithOpenRouter([routedModel('vendor/model')]);
+    vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({ get: () => undefined } as never);
+    const picker = toChatInformation(model, getConfig(), true);
+    expect(picker).toMatchObject({
+      inputCost: 4, outputCost: 24, cacheCost: 0.4, cacheWriteCost: 1.23456789e-12,
+      pricing: { tokenPrices: { inputPrice: 4, outputPrice: 24, cachePrice: 0.4, cacheWritePrice: 1.23456789e-12 } },
+    });
+  });
+
+  it('maps prompt-price thresholds to the effective default and maximum input budgets', () => {
+    const data = parseOpenRouterResponse({ data: [{ id: 'vendor/model', context_length: 1_050_000,
+      top_provider: { max_completion_tokens: 128_000 }, pricing: {
+        prompt: '0.000008', completion: '0.00004', input_cache_read: '0.0000004',
+        overrides: [
+          { min_prompt_tokens: 700_000, prompt: '0.00002', completion: '0.00008' },
+          { min_prompt_tokens: 272_000, prompt: '0.000016', completion: '0.00006', input_cache_read: '0.0000008', input_cache_write: '0.00002' },
+          { completion: '999' }, { min_prompt_tokens: -1, prompt: '999' },
+        ],
+      } }] });
+    initMetadataCache(contextWith({ [OPENROUTER_CACHE_KEY]: { data, fetchedAt: Date.now() } }) as unknown as vscode.ExtensionContext);
+    vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({ get: () => undefined } as never);
+    const [model] = enrichModelsWithOpenRouter([routedModel('vendor/model')]);
+    const pickerAt = (maxInputTokens: number) => toChatInformation(model, { ...getConfig(), maxInputTokens }, true);
+    expect(pickerAt(271_999)).not.toHaveProperty('longContextInputCost');
+    expect(pickerAt(272_000)).toMatchObject({
+      inputCost: 8, outputCost: 40, cacheCost: 0.4, longContextInputCost: 16, longContextOutputCost: 60,
+      longContextCacheCost: 0.8, longContextCacheWriteCost: 20,
+      pricing: { tokenPrices: { inputPrice: 8, longContext: { inputPrice: 16, outputPrice: 60, cachePrice: 0.8, cacheWritePrice: 20 } } },
+    });
+    expect(pickerAt(1_050_000)).toMatchObject({
+      maxInputTokens: 872_000, longContextInputCost: 20, longContextOutputCost: 80,
+      configurationSchema: { properties: { contextSize: { enumDescriptions: [
+        '128000 input tokens, 128000 reserved for output',
+        '384000 input tokens, 128000 reserved for output. Reference rates in USD per million tokens (input 16, output 60, cache read 0.8, cache write 20).',
+        '872000 input tokens, 128000 reserved for output',
+      ] } } },
+    });
+  });
+
+  it('includes middle-tier prices at the input threshold, preserving free and unquoted fields', () => {
+    vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({ get: () => undefined } as never);
+    const descriptionsAt = (minPromptTokens: number) => {
+      const model = routedModel('vendor/model', {
+        contextWindow: 1_000_000, maxOutputTokens: 128_000,
+        referencePricing: { currencyCode: 'USD', inputPer1M: 3, outputPer1M: 7, tiers: [{ minPromptTokens, inputPer1M: 0 }] },
+      });
+      return toChatInformation(model, getConfig(), true).configurationSchema;
+    };
+    const middle = '384000 input tokens, 128000 reserved for output';
+    expect(descriptionsAt(384_000)).toMatchObject({ properties: { contextSize: {
+      enumDescriptions: expect.arrayContaining([
+        `${middle}. Reference rates in USD per million tokens (input 0, output 7, cache read unavailable, cache write unavailable).`,
+      ]),
+    } } });
+    expect(descriptionsAt(384_001)).toMatchObject({ properties: { contextSize: {
+      enumDescriptions: expect.arrayContaining([middle]),
+    } } });
+  });
+
+  it('fetches tier-aware metadata with no old validators while keeping the old base pricing available offline', async () => {
+    const old = { data: [{ id: 'model', fullId: 'vendor/model', referencePricing: { currencyCode: 'USD', inputPer1M: 2 } }],
+      fetchedAt: Date.now(), etag: 'v4-etag' };
+    initMetadataCache(contextWith({ 'weavenet.metadata.openrouter.v4': old }) as unknown as vscode.ExtensionContext);
+    const read = () => enrichModelsWithOpenRouter([routedModel('model')])[0].referencePricing;
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ id: 'vendor/model', pricing: {
+        prompt: '0.000002', overrides: [{ min_prompt_tokens: 272_000, prompt: '0.000004' }],
+      } }] })));
+    await scheduleOpenRouterRefresh(3_600_000);
+    expect(read()).toEqual({ currencyCode: 'USD', inputPer1M: 2 });
+    await scheduleOpenRouterRefresh(3_600_000);
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has('if-none-match')).toBe(false);
+    expect(read()?.tiers).toMatchObject([{ minPromptTokens: 272_000, inputPer1M: 4 }]);
   });
 
   it('enriches only unambiguous models and never overwrites relay metadata', async () => {

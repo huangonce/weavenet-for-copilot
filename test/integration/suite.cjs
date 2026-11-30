@@ -15,10 +15,13 @@ const expectedCommands = [
 async function run() {
   const configuration = vscode.workspace.getConfiguration('weavenet-copilot');
   const previousMetadataEnabled = configuration.inspect('modelMetadataEnabled')?.globalValue;
+  const previousInputCap = configuration.inspect('maxInputTokens')?.globalValue;
   try {
     await configuration.update('modelMetadataEnabled', false, vscode.ConfigurationTarget.Global);
+    await configuration.update('maxInputTokens', undefined, vscode.ConfigurationTarget.Global);
     await runChecks();
   } finally {
+    await configuration.update('maxInputTokens', previousInputCap, vscode.ConfigurationTarget.Global);
     await configuration.update('modelMetadataEnabled', previousMetadataEnabled, vscode.ConfigurationTarget.Global);
   }
 }
@@ -173,7 +176,7 @@ const MOCK_DIRECTORY = {
     { id: 'mock-chat', context_length: 16384, max_completion_tokens: 8192, capabilities: { tool_calling: true } },
     { id: 'mock-claude', context_length: 16384, max_completion_tokens: 8192,
       capabilities: { tool_calling: true, reasoning: true, claude: { thinkingMode: 'manual', sampling: true, forcedToolChoice: true, automaticCaching: true } } },
-    { id: 'mock-responses', context_length: 16384, max_completion_tokens: 8192,
+    { id: 'mock-responses', context_length: 1_008_192, max_completion_tokens: 8192,
       capabilities: { tool_calling: true, reasoning: true, openai: { tokenCounting: true, strictTools: true } } },
   ],
 };
@@ -337,6 +340,19 @@ async function checkLiveRequestPaths(extension) {
     for (const suffix of ['mock-chat', 'mock-claude', 'mock-responses']) {
       assert.ok(modelFor(suffix).id.startsWith('weavenet::'), `Catalog ids must be qualified by vendor and connection. ${catalogReport}`);
     }
+    const longModel = modelFor('mock-responses');
+    assert.equal(longModel.maxOutputTokens, 8192);
+    assert.equal(longModel.maxInputTokens + longModel.maxOutputTokens, 1_000_000,
+      'A discovered window above one million must reserve output inside the one-million-token ceiling.');
+    const contextSize = longModel.configurationSchema?.properties.contextSize;
+    assert.equal(contextSize?.type, 'number');
+    assert.equal(contextSize.group, 'tokens');
+    assert.ok(contextSize.enum.length > 1 && contextSize.enum.every(value => Number.isSafeInteger(value) && value > 0));
+    assert.ok(contextSize.enum.includes(512_000 - longModel.maxOutputTokens),
+      'The 512K context choice must give the host an input budget with output already reserved.');
+    assert.equal(Math.max(...contextSize.enum), longModel.maxInputTokens);
+    assert.ok(contextSize.enum.includes(contextSize.default));
+    assert.equal(modelFor('mock-chat').configurationSchema?.properties.contextSize, undefined);
     const tool = { name: 'search', description: 'Search the documentation',
       inputSchema: { type: 'object', properties: { q: { type: 'string' },
         errorMessage: { type: 'string' }, data: { enum: [{ errorMessage: 'business value', $schema: 'literal' }] } }, required: ['q'] } };

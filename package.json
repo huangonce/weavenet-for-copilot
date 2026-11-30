@@ -2,7 +2,7 @@
   "name": "weavenet-for-copilot",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "publisher": "huangonce",
   "icon": "resources/icon.png",
   "author": "huangonce",
@@ -455,12 +455,12 @@
         },
         "weavenet-copilot.modelNamePrefix": {
           "type": "string",
-          "default": "WeaveNet",
+          "default": "[WN]",
           "description": "%configuration.modelNamePrefix.description%"
         },
         "weavenet-copilot.maxInputTokens": {
-          "type": "integer",
-          "default": 128000,
+          "type": ["integer", "null"],
+          "default": null,
           "minimum": 1,
           "description": "%configuration.maxInputTokens.description%"
         },

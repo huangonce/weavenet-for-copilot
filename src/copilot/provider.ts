@@ -352,7 +352,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
             return selected;
           },
           {
-            maxInputTokens: model.maxInputTokens,
+            maxInputTokens: Math.min(optionsSnapshot.contextSize ?? model.maxInputTokens, model.maxInputTokens),
             baseInputTokens: estimateCanonicalTextTokens(normalizeToolResultBatches(messageSnapshot).messages)
               + estimateReplayedReasoningTokens(messageSnapshot.messages, routedModel)
               + (optionsSnapshot.tools?.length ? estimateTextTokens(JSON.stringify(optionsSnapshot.tools)) : 0),

@@ -108,7 +108,7 @@ apiType: 'chat-completions' as const },
     ] };
     const [profile] = normalizeConnectionProfiles([raw]);
     expect(profile.models).toMatchObject([{ id: 'keep-model', contextWindow: undefined, maxInputTokens: undefined, maxOutputTokens: undefined }]);
-    expect(getConfig(profile)).toMatchObject({ maxInputTokens: 128000, maxOutputTokens: 16384 });
+    expect(getConfig(profile)).toMatchObject({ maxInputTokens: null, maxOutputTokens: 16384 });
     expect(raw.models[0]).toEqual({ id: 'keep-model', contextWindow: 1, maxInputTokens: 1.5, maxOutputTokens: 0.5 });
   });
 

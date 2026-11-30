@@ -2,6 +2,7 @@ import type {
   ModelMetadataSource,
   ModelMetadataSources,
   ReferencePricing,
+  ReferenceTokenRates,
   RoutedModel,
 } from '../relay/types.js';
 import { getCachedData, scheduleRefresh } from './metadataCache.js';
@@ -13,10 +14,18 @@ import { tokenLimit } from '../relay/tokenLimits';
  * OpenRouter only fills fields that the relay did not provide.
  */
 
-export const OPENROUTER_CACHE_KEY = 'weavenet.metadata.openrouter.v4';
+export const OPENROUTER_CACHE_KEY = 'weavenet.metadata.openrouter.v5';
+const LEGACY_OPENROUTER_CACHE_KEY = 'weavenet.metadata.openrouter.v4';
 export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/models';
 export const OPENROUTER_MAX_BODY_BYTES = 10 * 1024 * 1024;
 export const OPENROUTER_MAX_ENTRIES = 10_000;
+
+interface OpenRouterRates {
+  readonly prompt?: string;
+  readonly completion?: string;
+  readonly input_cache_read?: string;
+  readonly input_cache_write?: string;
+}
 
 interface OpenRouterModel {
   readonly id?: string;
@@ -31,11 +40,8 @@ interface OpenRouterModel {
     readonly context_length?: number;
     readonly max_completion_tokens?: number;
   };
-  readonly pricing?: {
-    readonly prompt?: string;
-    readonly completion?: string;
-    readonly input_cache_read?: string;
-    readonly input_cache_write?: string;
+  readonly pricing?: OpenRouterRates & {
+    readonly overrides?: readonly (OpenRouterRates & { readonly min_prompt_tokens?: number })[];
   };
 }
 
@@ -131,13 +137,19 @@ function toEntry(model: OpenRouterModel): OpenRouterCatalogEntry | undefined {
   };
 }
 
-function toReferencePricing(pricing: OpenRouterModel['pricing']): ReferencePricing | undefined {
-  if (!pricing) return undefined;
-  const perMillion = (value: unknown): number | undefined => {
-    if (typeof value !== 'string' || !value.trim()) return undefined;
-    const scaled = Number(value) * 1_000_000;
-    return Number.isFinite(scaled) && scaled >= 0 ? scaled : undefined;
-  };
+function perMillion(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const decimal = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e([+-]?\d+))?$/i.exec(value.trim());
+  if (!decimal) return undefined;
+  const [, coefficient, exponent = '0'] = decimal;
+  // Shift the decimal exponent before converting to a binary float. For example,
+  // the per-token rate 0.0000004 becomes exactly the number represented by "0.4".
+  const scaled = Number(`${coefficient}e${Number(exponent) + 6}`);
+  if (scaled === 0) return /[1-9]/.test(coefficient) ? undefined : 0;
+  return Number.isFinite(scaled) && scaled > 0 ? scaled : undefined;
+}
+
+function referenceRates(pricing: OpenRouterRates): ReferenceTokenRates | undefined {
   const inputPer1M = perMillion(pricing.prompt);
   const outputPer1M = perMillion(pricing.completion);
   const cacheHitPer1M = perMillion(pricing.input_cache_read);
@@ -145,7 +157,18 @@ function toReferencePricing(pricing: OpenRouterModel['pricing']): ReferencePrici
   if (inputPer1M === undefined && outputPer1M === undefined && cacheHitPer1M === undefined && cacheCreationPer1M === undefined) {
     return undefined;
   }
-  return { currencyCode: 'USD', inputPer1M, outputPer1M, cacheHitPer1M, cacheCreationPer1M };
+  return { inputPer1M, outputPer1M, cacheHitPer1M, cacheCreationPer1M };
+}
+
+function toReferencePricing(pricing: OpenRouterModel['pricing']): ReferencePricing | undefined {
+  const base = pricing && referenceRates(pricing);
+  if (!base) return undefined;
+  const tiers = Array.isArray(pricing.overrides) ? pricing.overrides.flatMap(override => {
+    const minPromptTokens = tokenLimit(override?.min_prompt_tokens);
+    const rates = minPromptTokens && referenceRates(override);
+    return rates ? [{ minPromptTokens, ...rates }] : [];
+  }) : [];
+  return { currencyCode: 'USD', ...base, ...(tiers.length ? { tiers } : {}) };
 }
 
 /**
@@ -155,7 +178,10 @@ function toReferencePricing(pricing: OpenRouterModel['pricing']): ReferencePrici
  */
 export function enrichModelsWithOpenRouter(models: RoutedModel[]): RoutedModel[] {
   if (models.length === 0) return models;
-  const entries = getCachedData<OpenRouterCatalogEntry[]>(OPENROUTER_CACHE_KEY);
+  // v4 omitted prompt-price thresholds. Serve its base rates offline while
+  // the new key triggers a full fetch without the previous ETag.
+  const entries = getCachedData<OpenRouterCatalogEntry[]>(OPENROUTER_CACHE_KEY)
+    ?? getCachedData<OpenRouterCatalogEntry[]>(LEGACY_OPENROUTER_CACHE_KEY);
   if (!isValidCatalog(entries) || entries.length === 0) return models;
   const fullIds = new Map<string, OpenRouterCatalogEntry>();
   const bareIds = new Map<string, OpenRouterCatalogEntry | undefined>();

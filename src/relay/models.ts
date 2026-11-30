@@ -3,13 +3,22 @@ import { normalizeClaudeRequestCapabilities } from '../config/config';
 import type { ApiType, ConfiguredModel, ExtensionConfig } from '../config/config';
 import { normalizeOpenAIRequestCapabilities } from './openaiCapabilities';
 import { tokenLimit } from './tokenLimits';
+import { t } from '../l10n';
 import type {
   ClaudeEffort,
   ModelMetadataSources,
+  ReferencePricing,
   ReasoningEffort,
   RelayModel,
   RoutedModel,
 } from './types';
+
+interface PickerTokenRates {
+  readonly inputPrice?: number;
+  readonly outputPrice?: number;
+  readonly cachePrice?: number;
+  readonly cacheWritePrice?: number;
+}
 
 export type PickerModelInformation = vscode.LanguageModelChatInformation & {
   readonly isBYOK: true;
@@ -19,13 +28,14 @@ export type PickerModelInformation = vscode.LanguageModelChatInformation & {
   readonly outputCost?: number;
   readonly cacheCost?: number;
   readonly cacheWriteCost?: number;
+  readonly longContextInputCost?: number;
+  readonly longContextOutputCost?: number;
+  readonly longContextCacheCost?: number;
+  readonly longContextCacheWriteCost?: number;
   readonly pricing?: {
     readonly multiplier: number;
-    readonly tokenPrices: {
-      readonly inputPrice?: number;
-      readonly outputPrice?: number;
-      readonly cachePrice?: number;
-      readonly cacheWritePrice?: number;
+    readonly tokenPrices: PickerTokenRates & {
+      readonly longContext?: PickerTokenRates;
       readonly contextMax?: number;
     };
   };
@@ -39,15 +49,15 @@ export function toChatInformation(
   hasApiKey: boolean,
   source?: { readonly name: string; readonly host?: string },
 ): PickerModelInformation {
-  const protocolLabel = model.apiType === 'messages' ? 'Claude native' : 'OpenAI compatible';
+  const protocolLabel = model.apiType === 'messages' ? t('Claude native') : t('OpenAI compatible');
   const budget = modelTokenBudget(model, config);
   return {
     id: model.pickerId || model.id,
     name: `${config.modelNamePrefix} ${model.name || model.upstreamId}`,
     family: model.apiType === 'messages' ? 'claude' : 'weavenet',
     version: model.upstreamId,
-    detail: hasApiKey ? detailFor(model, source) : 'API key required',
-    tooltip: hasApiKey ? buildTooltip(model, protocolLabel) : 'Run a WeaveNet key command first.',
+    detail: hasApiKey ? detailFor(model, protocolLabel, source) : t('API key required'),
+    tooltip: hasApiKey ? buildTooltip(model, protocolLabel) : t('Set an API key for this connection in WeaveNet.'),
     ...budget,
     isBYOK: true,
     isUserSelectable: true,
@@ -55,38 +65,74 @@ export function toChatInformation(
       toolCalling: supportsToolCallingForModel(model, config),
       imageInput: supportsImageInputForRoutedModel(model, config) || supportsVisionProxy(config),
     },
-    ...toModelCostInfo(model),
-    ...toConfigurationSchema(model),
+    ...toModelCostInfo(model, budget.maxInputTokens),
+    ...toConfigurationSchema(model, budget),
   };
 }
+
+const DEFAULT_INPUT_TOKENS = 128_000;
+const MAX_CONTEXT_TOKENS = 1_000_000;
+const MIDDLE_CONTEXT_TOKENS = 512_000;
 
 /** Never advertise input + output above a documented shared context window. */
 export function modelTokenBudget(model: RoutedModel, config: ExtensionConfig): { maxInputTokens: number; maxOutputTokens: number } {
   // Old OpenRouter-enriched snapshots stored the total window as maxInputTokens.
   const legacyWindow = model.metadataSources?.maxInputTokens === 'openrouter' ? model.maxInputTokens : undefined;
-  const total = numberFrom(2, model.contextWindow, model.context_length, model.context_window, legacyWindow) ?? Infinity;
+  const declaredWindow = numberFrom(2, model.contextWindow, model.context_length, model.context_window, legacyWindow);
+  const total = Math.min(declaredWindow ?? MAX_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS);
   const defaultOutput = tokenLimit(config.maxOutputTokens) ?? 16_384;
-  const inputCap = tokenLimit(config.maxInputTokens) ?? 128_000;
+  const inputCap = tokenLimit(config.maxInputTokens);
   const maxOutputTokens = Math.min(tokenLimit(model.maxOutputTokens) ?? defaultOutput, total - 1);
-  const maxInputTokens = Math.min(tokenLimit(model.maxInputTokens) ?? inputCap, inputCap, total - maxOutputTokens);
+  const remaining = total - maxOutputTokens;
+  const modelInput = tokenLimit(model.maxInputTokens) ?? (declaredWindow === undefined ? inputCap ?? DEFAULT_INPUT_TOKENS : remaining);
+  const maxInputTokens = Math.min(modelInput, inputCap ?? Infinity, remaining);
   return { maxInputTokens, maxOutputTokens };
 }
 
 const LEGACY_REASONING_EFFORTS: readonly ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-function toConfigurationSchema(model: RoutedModel): { configurationSchema?: object } {
+const formatContextTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
+
+function toConfigurationSchema(model: RoutedModel, budget: ReturnType<typeof modelTokenBudget>): { configurationSchema?: object } {
   const properties: Record<string, object> = {};
+  if (budget.maxInputTokens > DEFAULT_INPUT_TOKENS) {
+    // Copilot consumes input budgets. Label each tier with the total window,
+    // including the same output reserve as the host's static Max context row.
+    const middleInput = MIDDLE_CONTEXT_TOKENS - budget.maxOutputTokens;
+    const inputLimits = [DEFAULT_INPUT_TOKENS];
+    if (middleInput > DEFAULT_INPUT_TOKENS && middleInput < budget.maxInputTokens) inputLimits.push(middleInput);
+    inputLimits.push(budget.maxInputTokens);
+    properties.contextSize = {
+      type: 'number',
+      title: t('Context size'),
+      group: 'tokens',
+      enum: inputLimits,
+      enumItemLabels: inputLimits.map(input => formatContextTokens.format(input + budget.maxOutputTokens)),
+      enumDescriptions: inputLimits.map(input => {
+        const description = t('{0} input tokens, {1} reserved for output', input, budget.maxOutputTokens);
+        // VS Code's price panel uses standard rates for every choice except the last.
+        if (input === DEFAULT_INPUT_TOKENS || input === budget.maxInputTokens || !model.referencePricing) return description;
+        const rates = pickerRates(model.referencePricing, input);
+        if (!ratesDiffer(rates, pickerRates(model.referencePricing, DEFAULT_INPUT_TOKENS))) return description;
+        const missing = t('unavailable');
+        return t('{0}. Reference rates in USD per million tokens (input {1}, output {2}, cache read {3}, cache write {4}).',
+          description, rates.inputPrice ?? missing, rates.outputPrice ?? missing, rates.cachePrice ?? missing, rates.cacheWritePrice ?? missing);
+      }),
+      default: DEFAULT_INPUT_TOKENS,
+    };
+  }
   if (model.thinking) {
     const efforts = model.apiType === 'messages' && model.claude?.thinkingMode === 'adaptive'
       ? model.claude.reasoningEfforts ?? ['low', 'medium', 'high', 'max']
       : model.apiType !== 'messages' && model.openai?.reasoningEfforts?.length
         ? model.openai.reasoningEfforts : LEGACY_REASONING_EFFORTS;
+    const descriptions = efforts.map(reasoningEffortText);
     properties.reasoningEffort = {
       type: 'string',
-      title: '思考工作量',
+      title: t('Reasoning effort'),
       enum: efforts,
-      enumItemLabels: efforts.map(reasoningEffortLabel),
-      enumDescriptions: efforts.map(reasoningEffortDescription),
+      enumItemLabels: descriptions.map(option => option.label),
+      enumDescriptions: descriptions.map(option => option.description),
       default: (model.apiType === 'messages' ? model.claude?.defaultReasoningEffort : model.openai?.defaultReasoningEffort)
         ?? (efforts.includes('high') ? 'high' : efforts[0]),
       group: 'navigation',
@@ -95,58 +141,93 @@ function toConfigurationSchema(model: RoutedModel): { configurationSchema?: obje
   return Object.keys(properties).length > 0 ? { configurationSchema: { properties } } : {};
 }
 
-function reasoningEffortLabel(value: ReasoningEffort): string {
-  return { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max' }[value];
+function reasoningEffortText(value: ReasoningEffort): { label: string; description: string } {
+  switch (value) {
+    case 'none': return { label: 'None', description: t('Disable model reasoning when supported') };
+    case 'minimal': return { label: 'Minimal', description: t('Minimal reasoning for the lowest latency') };
+    case 'low': return { label: 'Low', description: t('Faster responses with less reasoning') };
+    case 'medium': return { label: 'Medium', description: t('Balanced reasoning and speed') };
+    case 'high': return { label: 'High', description: t('Greater reasoning depth but slower') };
+    case 'xhigh': return { label: 'Extra High', description: t('Extra reasoning depth for complex tasks') };
+    case 'max': return { label: 'Max', description: t('Maximum reasoning budget') };
+  }
 }
 
-function reasoningEffortDescription(value: ReasoningEffort): string {
-  return {
-    none: 'Disable model reasoning when supported',
-    minimal: 'Minimal reasoning for the lowest latency',
-    low: 'Faster responses with less reasoning',
-    medium: 'Balanced reasoning and speed',
-    high: 'Greater reasoning depth but slower',
-    xhigh: 'Extra reasoning depth for complex tasks',
-    max: 'Maximum reasoning budget',
-  }[value];
-}
-
-function detailFor(model: RoutedModel, source?: { readonly name: string; readonly host?: string }): string {
-  const protocolLabel = model.apiType === 'messages' ? 'Claude native' : 'OpenAI compatible';
-  const owner = model.owned_by ? `owned by ${model.owned_by}` : 'from your relay';
+function detailFor(model: RoutedModel, protocolLabel: string, source?: { readonly name: string; readonly host?: string }): string {
+  const owner = model.owned_by ? t('owned by {0}', model.owned_by) : t('from your relay');
   const parts = [protocolLabel, owner];
   if (source) parts.push(`${source.name}${source.host ? ` (${source.host})` : ''}`);
-  if (model.referencePricing) parts.push('public reference pricing');
-  return parts.join(', ');
+  if (model.referencePricing) parts.push(t('public reference pricing'));
+  return parts.reduce((detail, part) => t('{0}, {1}', detail, part));
 }
 
 function buildTooltip(model: RoutedModel, protocolLabel: string): string {
-  if (!model.referencePricing) return `${model.id} via ${protocolLabel}`;
-  return `${model.id} via ${protocolLabel}\nPublic reference pricing from OpenRouter; your sub2api charge may differ.`;
+  const modelRoute = t('{0} via {1}', model.id, protocolLabel);
+  if (!model.referencePricing) return modelRoute;
+  return `${modelRoute}\n${t('Prices are public estimates from OpenRouter. Your relay may charge different rates.')}`;
 }
 
-function toModelCostInfo(model: RoutedModel): Pick<PickerModelInformation, 'inputCost' | 'outputCost' | 'cacheCost' | 'cacheWriteCost' | 'priceCategory' | 'pricing'> {
+function pickerRates(pricing: ReferencePricing, inputBudget: number): PickerTokenRates {
+  let selected: NonNullable<ReferencePricing['tiers']>[number] | undefined;
+  if (Array.isArray(pricing.tiers)) {
+    for (const tier of pricing.tiers) {
+      const threshold = tokenLimit(tier?.minPromptTokens);
+      if (threshold && threshold <= inputBudget && (!selected || threshold > selected.minPromptTokens)) selected = tier;
+    }
+  }
+  return {
+    inputPrice: pickerPrice(selected?.inputPer1M) ?? pickerPrice(pricing.inputPer1M),
+    outputPrice: pickerPrice(selected?.outputPer1M) ?? pickerPrice(pricing.outputPer1M),
+    cachePrice: pickerPrice(selected?.cacheHitPer1M) ?? pickerPrice(pricing.cacheHitPer1M),
+    cacheWritePrice: pickerPrice(selected?.cacheCreationPer1M) ?? pickerPrice(pricing.cacheCreationPer1M),
+  };
+}
+
+function ratesDiffer(a: PickerTokenRates, b: PickerTokenRates): boolean {
+  return a.inputPrice !== b.inputPrice || a.outputPrice !== b.outputPrice
+    || a.cachePrice !== b.cachePrice || a.cacheWritePrice !== b.cacheWritePrice;
+}
+
+function toModelCostInfo(model: RoutedModel, maxInputTokens: number): Partial<PickerModelInformation> {
   const pricing = model.referencePricing;
   if (!pricing) return {};
+  const standard = pickerRates(pricing, Math.min(maxInputTokens, DEFAULT_INPUT_TOKENS));
+  const extended = maxInputTokens > DEFAULT_INPUT_TOKENS ? pickerRates(pricing, maxInputTokens) : standard;
+  const differentRates = ratesDiffer(standard, extended);
   return {
     // VS Code expects numeric costs per million tokens. Strings such as "$5.00"
     // are accepted by the extension host but render as "Unknown" in the picker.
-    inputCost: pricing.inputPer1M,
-    outputCost: pricing.outputPer1M,
-    cacheCost: pricing.cacheHitPer1M,
-    cacheWriteCost: pricing.cacheCreationPer1M,
+    inputCost: standard.inputPrice,
+    outputCost: standard.outputPrice,
+    cacheCost: standard.cachePrice,
+    cacheWriteCost: standard.cacheWritePrice,
+    ...(differentRates ? {
+      longContextInputCost: extended.inputPrice,
+      longContextOutputCost: extended.outputPrice,
+      longContextCacheCost: extended.cachePrice,
+      longContextCacheWriteCost: extended.cacheWritePrice,
+    } : {}),
     pricing: {
       multiplier: 1,
       tokenPrices: {
-        inputPrice: pricing.inputPer1M,
-        outputPrice: pricing.outputPer1M,
-        cachePrice: pricing.cacheHitPer1M,
-        cacheWritePrice: pricing.cacheCreationPer1M,
+        ...standard,
+        ...(differentRates ? { longContext: extended } : {}),
         contextMax: tokenLimit(model.contextWindow, 2) ?? tokenLimit(model.maxInputTokens),
       },
     },
-    priceCategory: priceCategory(pricing.outputPer1M),
+    priceCategory: priceCategory(standard.outputPrice),
   };
+}
+
+function pickerPrice(value: number | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  // Older cached rates used binary multiplication. Shorten a rate only when
+  // the old conversion of that shorter price reproduces the cached number.
+  const rounded = Number(value.toPrecision(15));
+  if (rounded === value || !Number.isFinite(rounded)) return value;
+  const [coefficient, exponent] = rounded.toExponential().split('e');
+  const oldPerToken = Number(`${coefficient}e${Number(exponent) - 6}`);
+  return oldPerToken * 1_000_000 === value ? rounded : value;
 }
 
 function priceCategory(value: number | undefined): 'low' | 'medium' | 'high' | 'very_high' | undefined {
