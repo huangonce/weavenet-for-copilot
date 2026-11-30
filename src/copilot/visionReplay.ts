@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
-import { createThinkingPart, hostThinkingPart } from './helpers';
+import { hostThinkingPart } from './hostApi';
+import { createThinkingPart } from './helpers';
 import { hostReplayMetadata } from './hostReplayCarrier';
 import { snapshotChatRequest } from './canonicalRequest';
 import type { CanonicalChatRequestSnapshot } from './canonicalRequest';

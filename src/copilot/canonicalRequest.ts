@@ -1,4 +1,5 @@
 import { types as utilTypes } from 'node:util';
+import { isHostThinkingPart } from './hostApi';
 import { decodeHostReplayMetadata } from './hostReplayCarrier';
 import * as vscode from 'vscode';
 import type { ProtocolReplayState } from '../relay/replayState';
@@ -235,7 +236,7 @@ function snapshotPart(raw: unknown, state: SnapshotState, subject: string): Cano
   if (raw instanceof vscode.LanguageModelDataPart) return snapshotDataPart(raw, state, subject);
   if (raw instanceof vscode.LanguageModelToolCallPart) return snapshotToolCallPart(raw, state, subject);
   if (raw instanceof vscode.LanguageModelToolResultPart) return snapshotToolResultPart(raw, state, subject);
-  if (isThinkingPart(raw)) return snapshotThinkingPart(raw, state, subject);
+  if (isHostThinkingPart(raw)) return snapshotThinkingPart(raw, state, subject);
   return snapshotStructuralImagePart(raw, state, subject);
 }
 
@@ -512,12 +513,6 @@ function snapshotThinkingText(rawValue: unknown, state: SnapshotState, subject: 
     return chunk;
   });
   return chunks.join('');
-}
-
-function isThinkingPart(value: unknown): value is object {
-  const ThinkingPart = (vscode as unknown as { LanguageModelThinkingPart?: new (...args: never[]) => object })
-    .LanguageModelThinkingPart;
-  return !!ThinkingPart && value instanceof ThinkingPart;
 }
 
 function canonicalizeToolJson(value: unknown, state: SnapshotState, subject: string): string {

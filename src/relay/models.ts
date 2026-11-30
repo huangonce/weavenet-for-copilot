@@ -1,9 +1,9 @@
-import type * as vscode from 'vscode';
 import { normalizeClaudeRequestCapabilities } from '../config/config';
 import type { ApiType, ConfiguredModel, ExtensionConfig } from '../config/config';
 import { normalizeOpenAIRequestCapabilities } from './openaiCapabilities';
 import { tokenLimit } from './tokenLimits';
 import { t } from '../l10n';
+import type { HostModelInformation, HostTokenPrices } from '../copilot/hostApi';
 import type {
   ClaudeEffort,
   ModelMetadataSources,
@@ -13,35 +13,10 @@ import type {
   RoutedModel,
 } from './types';
 
-interface PickerTokenRates {
-  readonly inputPrice?: number;
-  readonly outputPrice?: number;
-  readonly cachePrice?: number;
-  readonly cacheWritePrice?: number;
-}
+type PickerTokenRates = HostTokenPrices;
 
-export type PickerModelInformation = vscode.LanguageModelChatInformation & {
-  readonly isBYOK: true;
-  readonly isUserSelectable: boolean;
-  readonly statusIcon?: vscode.ThemeIcon;
-  readonly inputCost?: number;
-  readonly outputCost?: number;
-  readonly cacheCost?: number;
-  readonly cacheWriteCost?: number;
-  readonly longContextInputCost?: number;
-  readonly longContextOutputCost?: number;
-  readonly longContextCacheCost?: number;
-  readonly longContextCacheWriteCost?: number;
-  readonly pricing?: {
-    readonly multiplier: number;
-    readonly tokenPrices: PickerTokenRates & {
-      readonly longContext?: PickerTokenRates;
-      readonly contextMax?: number;
-    };
-  };
-  readonly priceCategory?: 'low' | 'medium' | 'high' | 'very_high';
-  readonly configurationSchema?: object;
-};
+/** The model information the host picker reads; see hostApi.ts for the non-stable fields. */
+export type PickerModelInformation = HostModelInformation;
 
 export function toChatInformation(
   model: RoutedModel,

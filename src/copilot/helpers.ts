@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { t } from '../l10n';
 import { isClaudeEffort } from '../relay/claudeCapabilities';
+import { hostThinkingPart } from './hostApi';
 import { isReasoningEffort } from '../relay/openaiCapabilities';
 import type { ClaudeEffort, ClaudeThinking, ReasoningEffort, RoutedModel } from '../relay/types';
 
@@ -95,25 +96,6 @@ export function estimateTextTokens(value: string): number {
     else other++;
   }
   return Math.max(1, cjk + Math.ceil(other / 4));
-}
-
-type ThinkingPartConstructor = new (
-  value: string,
-  id?: string,
-  metadata?: Record<string, unknown>,
-) => vscode.LanguageModelResponsePart;
-
-/**
- * The thinking part class is a proposed API surface. A host module may expose it,
- * omit it, or throw on unknown properties, so every failure degrades the same way.
- */
-export function hostThinkingPart(): ThinkingPartConstructor | undefined {
-  try {
-    const constructor = (vscode as unknown as { LanguageModelThinkingPart?: ThinkingPartConstructor }).LanguageModelThinkingPart;
-    return typeof constructor === 'function' ? constructor : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function createThinkingPart(

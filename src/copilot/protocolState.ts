@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { createThinkingPart, hostThinkingPart, parseToolArguments } from './helpers';
+import { hostThinkingPart } from './hostApi';
+import { createThinkingPart, parseToolArguments } from './helpers';
 import { t } from '../l10n';
 import { hostReplayMetadata } from './hostReplayCarrier';
 import type { ToolCall } from '../relay/types';
