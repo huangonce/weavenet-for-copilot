@@ -42,6 +42,25 @@
   "activationEvents": [
     "onStartupFinished"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "%capabilities.untrustedWorkspaces.description%",
+      "restrictedConfigurations": [
+        "weavenet-copilot.anthropicVersion",
+        "weavenet-copilot.openaiPromptCacheKey",
+        "weavenet-copilot.modelNamePrefix",
+        "weavenet-copilot.maxInputTokens",
+        "weavenet-copilot.maxOutputTokens",
+        "weavenet-copilot.sendMaxTokens",
+        "weavenet-copilot.supportsToolCalling",
+        "weavenet-copilot.supportsImageInput",
+        "weavenet-copilot.imageInputModels",
+        "weavenet-copilot.disabledImageInputModels"
+      ]
+    },
+    "virtualWorkspaces": true
+  },
   "main": "./out/extension.js",
   "l10n": "./l10n",
   "contributes": {

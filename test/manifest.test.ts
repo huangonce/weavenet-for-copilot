@@ -14,10 +14,15 @@ interface Manifest {
   l10n?: string;
   keywords?: string[];
   enabledApiProposals?: string[];
+  capabilities?: {
+    untrustedWorkspaces?: { supported?: boolean | string; description?: string; restrictedConfigurations?: string[] };
+    virtualWorkspaces?: boolean | { supported?: boolean | string };
+  };
   devDependencies: Record<string, string>;
   contributes: {
     configuration: {
       properties: Record<string, {
+        scope?: string;
         items?: { properties?: Record<string, { enum?: readonly ApiType[] }> };
       }>;
     };
@@ -62,7 +67,30 @@ function placeholders(value: string): string[] {
   return [...value.matchAll(/\{(\d+)\}/gu)].map((match) => match[1]).sort();
 }
 
+function referencedKeyOf(value: string | undefined): string {
+  return /^%(.+)%$/u.exec(value ?? '')?.[1] ?? '';
+}
+
 describe('extension manifest', () => {
+  it('declares restricted-mode behaviour and restricts every request-shaping setting a workspace could override', () => {
+    const untrusted = manifest.capabilities?.untrustedWorkspaces;
+    expect(untrusted?.supported).toBe('limited');
+    expect(english[referencedKeyOf(untrusted?.description)]).toBeTruthy();
+    expect(chinese[referencedKeyOf(untrusted?.description)]).toBeTruthy();
+    // Connections, keys, vision and metadata switches are application-scoped, so a workspace
+    // cannot set them. Everything else is workspace-overridable and must be restricted
+    // unless it is purely local (diagnostics, timeouts, caching and sampling preferences).
+    const localOnly = new Set([
+      'debug', 'requestTimeoutSeconds', 'streamIdleTimeoutSeconds', 'metadataRefreshHours',
+      'openaiPromptCaching', 'claudePromptCaching', 'claudePromptCachingTTL', 'temperature', 'topP',
+    ].map(name => `weavenet-copilot.${name}`));
+    const restricted = new Set(untrusted?.restrictedConfigurations ?? []);
+    const unrestricted = Object.entries(manifest.contributes.configuration.properties)
+      .filter(([name, spec]) => spec.scope !== 'application' && !localOnly.has(name) && !restricted.has(name))
+      .map(([name]) => name);
+    expect(unrestricted).toEqual([]);
+    for (const name of restricted) expect(manifest.contributes.configuration.properties[name]).toBeDefined();
+  });
   it('keeps every localized string referenced, translated and free of stale keys', () => {
     const referenced = new Set(referencedKeys());
     const englishKeys = new Set(Object.keys(english));

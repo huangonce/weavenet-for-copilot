@@ -1,4 +1,5 @@
 {
+  "capabilities.untrustedWorkspaces.description": "WeaveNet works in restricted mode. Request-shaping settings such as the API version, token limits, model name prefix and image-input overrides are ignored from workspace settings until you trust the workspace. Connections and API keys are always user-level.",
   "extension.displayName": "WeaveNet for Copilot",
   "extension.description": "Use models from your OpenAI-compatible AI relay directly in the Copilot Chat model picker.",
   "command.setRelayKey": "WeaveNet: Set Relay API Key",

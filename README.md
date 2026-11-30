@@ -80,6 +80,9 @@ Base URL 是 API 根路径，例如 `https://relay.example.com/v1`。远程 Rela
 
 全局 `weavenet-copilot.maxInputTokens` 默认为 `null`，让模型声明决定上限；缺少输入和总窗口信息时使用 128,000 输入。已明确设置的全局或模型输入上限仍会限制可选档位。未提供输出上限的模型使用全局 `maxOutputTokens`，默认 16,384。通过独立 Agent Host 使用 BYOK 时，档位选择取决于该宿主的支持；可用全局或模型输入上限固定预算。
 
+## 受限模式与虚拟工作区
+ `untrustedWorkspaces: limited` 与 `virtualWorkspaces: true`。连接、API Key、视觉代理和元数据开关都是应用级设置，工作区无法覆盖。其余会改变请求内容的设置（`anthropicVersion`、`openaiPromptCacheKey`、`modelNamePrefix`、Token 上限、工具与图片能力开关和图片模型正则）列入 `restrictedConfigurations`：工作区未受信任时，VS Code 会忽略来自工作区的值，防止陌生仓库改变你发往 Relay 的请求。超时、调试、缓存和采样偏好只影响本地行为，不受限制。
+
 ## 模型参数能力与安全默认
 
 模型的工具能力不等于允许强制工具选择。Claude 的 `claude.forcedToolChoice` 控制 Required/any：明确不支持或未知时，在请求前报错；不要把不支持的 Required 悄悄改成 Auto。声明允许强制工具选择的 adaptive 模型可同时发送 adaptive 和 any；manual 强制轮次关闭与其冲突的手动思考。
