@@ -624,7 +624,7 @@
     "@types/vscode": "1.116.0",
     "@vitest/coverage-v8": "^4.1.10",
     "@vscode/test-electron": "^3.0.0",
-    "@vscode/vsce": "^3.9.1",
+    "@vscode/vsce": "^4.1.1",
     "eslint": "^10.7.0",
     "globals": "^17.7.0",
     "typescript": "^6.0.3",
