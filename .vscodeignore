@@ -15,14 +15,10 @@ CONTEXT.md
 .gitignore
 .vscodeignore
 *.vsix
-PRODUCT_IMPROVEMENTS.md
-OPENAI_RESPONSES_PLAN.md
-VSCODE_1_129_ASSESSMENT.md
-LANGUAGE_MODEL_PROVIDER_ASSESSMENT.md
 scripts/**
 out/**/*.map
 
 .npm-cache/**
 .tmp/**
 .dsh-permission-recovery/**
-CODE_REVIEW_*.md
+docs/**
