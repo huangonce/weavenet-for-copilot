@@ -195,6 +195,30 @@ describe('Claude tool completion integrity', () => {
     expect(cb.onToolCall).not.toHaveBeenCalled();
   });
 
+  it.each(['', '  '])('publishes a no-argument tool whose only argument delta is %j', async partial => {
+    const cb = callbacks();
+    await processClaudeStream(response([start, delta(partial), stop, reason('tool_use'), { type: 'message_stop' }]), cb, 1_000);
+    expect(cb.onToolCall).toHaveBeenCalledOnce();
+    expect(cb.onToolCall).toHaveBeenCalledWith(expect.objectContaining({
+      function: { name: 'search', arguments: '{}' },
+    }));
+  });
+
+  it('keeps non-empty streamed arguments when empty deltas are interleaved', async () => {
+    const cb = callbacks();
+    await processClaudeStream(response([start, delta(''), delta('{"q":'), delta('"docs"}'), stop,
+      reason('tool_use'), { type: 'message_stop' }]), cb, 1_000);
+    expect(cb.onToolCall).toHaveBeenCalledWith(expect.objectContaining({
+      function: { name: 'search', arguments: '{"q":"docs"}' },
+    }));
+  });
+
+  it('still rejects truncated non-empty argument JSON', async () => {
+    const cb = callbacks();
+    await expect(processClaudeStream(response([start, delta('{"q":'), stop, reason('tool_use'), { type: 'message_stop' }]), cb, 1_000))
+      .rejects.toThrow('invalid tool call arguments');
+    expect(cb.onToolCall).not.toHaveBeenCalled();
+  });
   it('requires content_block_stop even with valid input and tool_use termination', async () => {
     const cb = callbacks();
     await expect(processClaudeStream(response([start, delta('{}'), reason('tool_use'), { type: 'message_stop' }]), cb, 1_000))
@@ -261,6 +285,15 @@ describe('Claude tool completion integrity', () => {
 });
 
 describe('Claude request completion', () => {
+  it.each(['v2026-11-01', 'latest', '2026-11', '2027'])('keeps sampling parameters for non-date API version %s', async anthropicVersion => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn"}', {
+      headers: { 'content-type': 'application/json' },
+    }));
+    const request = { model: 'claude-test', max_tokens: 16, messages: [], stream: true, temperature: 0.4, top_p: 0.6 };
+    await streamClaudeMessages({ baseUrl: 'https://relay.example.test/v1', headers: {}, anthropicVersion,
+      requestTimeoutMs: 100, streamIdleTimeoutMs: 100 }, request, callbacks());
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ temperature: 0.4, top_p: 0.6 });
+  });
   it.each([undefined, '2023-06-01', '2026-10-21'])('serializes sampling parameters for API version %s', async anthropicVersion => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn"}', {
       headers: { 'content-type': 'application/json' },

@@ -59,6 +59,11 @@ export async function streamClaudeMessages(
   );
 }
 
+/** Dated API versions compare lexically. Anything else is not a version we can order. */
+function removesSamplingParameters(version: string | undefined): boolean {
+  return version !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(version) && version >= '2026-10-21';
+}
+
 async function fetchClaude(
   options: ClaudeRequestOptions,
   request: ClaudeRequest,
@@ -68,7 +73,7 @@ async function fetchClaude(
 ): Promise<Response> {
   // API version 2026-10-21 removed sampling parameters, including their defaults.
   // Apply this at the wire boundary so direct callers obey the same contract.
-  const body = JSON.stringify(options.anthropicVersion && options.anthropicVersion >= '2026-10-21'
+  const body = JSON.stringify(removesSamplingParameters(options.anthropicVersion)
     ? { ...request, temperature: undefined, top_p: undefined } : request);
   callbacks.onRequest?.('Claude', { clientRequestId, bodyBytes: Buffer.byteLength(body),
     clientRequestIdSent: false, attempt: 1, stream: request.stream });
@@ -311,7 +316,10 @@ type PendingClaudeToolCall = ToolCall & {
 
 function finalizeClaudeToolCall(tool: ToolCall): void {
   const pending = tool as PendingClaudeToolCall;
-  if (!pending.sawArgumentDelta && pending.argumentsFallback !== undefined) {
+  // Anthropic streams a no-argument tool as an empty partial_json delta, so a
+  // delta alone does not prove the input was streamed. Fall back to the initial
+  // input whenever the accumulated text is empty.
+  if ((!pending.sawArgumentDelta || !tool.function.arguments.trim()) && pending.argumentsFallback !== undefined) {
     tool.function.arguments = pending.argumentsFallback;
   }
   delete pending.argumentsFallback;

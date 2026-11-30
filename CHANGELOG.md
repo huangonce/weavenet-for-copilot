@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.9.4 - 2026-11-30
+
+- 修正 Claude 流式响应中无参数工具调用失败的问题：上游只发送空的 `input_json_delta` 时，沿用 `content_block_start` 中的初始输入，不再报告无效工具参数。
+- 仅当 `anthropicVersion` 为 `YYYY-MM-DD` 日期格式且不早于 2026-10-21 时才省略 `temperature/top_p`；非日期格式的值不再被字符串比较误判。
+- 补齐 5 个文件的末尾换行，并新增 `.gitattributes` 固定仓库文本文件为 LF。
+
 ## 0.9.3 - 2026-11-30
 
 - 模型名称默认使用 `[WN]` 前缀，例如 `[WN] GPT-6.2 Astra`。模型说明和思考工作量提示支持简体中文，档位值保留 Low、Medium、High、Extra High 和 Max 等英文名称。
