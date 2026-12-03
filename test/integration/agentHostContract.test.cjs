@@ -64,7 +64,7 @@ test('real handler and Responses wire round trip reasoning, options, tools and v
   assert.deepEqual([...toolResult.value[1].data], [1, 2, 3]);
 });
 
-test('official usage drops cache fields and derives totals only from input plus output', async () => {
+test('official usage forwards cached input tokens and derives totals only from input plus output', async () => {
   const api = await official;
   const handler = api.createHandler({ sendChatRequest: async () => responseFromParts([
     { type: 'text', value: 'Answer' },
@@ -75,9 +75,9 @@ test('official usage drops cache fields and derives totals only from input plus 
     })) },
   ]) });
   const result = await handler.chat(api.responsesRequestToBridge(vendor, { model, input: 'question' }), token);
-  assert.deepEqual(result.usage, { inputTokens: 100, outputTokens: 10, reasoningTokens: 4 });
+  assert.deepEqual(result.usage, { inputTokens: 100, cachedTokens: 75, outputTokens: 10, reasoningTokens: 4 });
   const body = JSON.parse(api.bridgeResultToResponsesBody(result, model));
-  assert.deepEqual(body.usage, { input_tokens: 100, input_tokens_details: { cached_tokens: 0 },
+  assert.deepEqual(body.usage, { input_tokens: 100, input_tokens_details: { cached_tokens: 75 },
     output_tokens: 10, output_tokens_details: { reasoning_tokens: 4 }, total_tokens: 110 });
 });
 

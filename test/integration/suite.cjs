@@ -222,7 +222,7 @@ const MOCK_SSE = {
     { type: 'response.completed', response: { id: 'resp_live', status: 'completed',
       output: [{ type: 'reasoning', id: 'rs_live', summary: [], encrypted_content: 'native-encrypted-reasoning' },
         { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'mock answer' }] }, RESPONSES_TOOL],
-      usage: { input_tokens: 5, output_tokens: 7, total_tokens: 12 } } },
+      usage: { input_tokens: 5, input_tokens_details: { cached_tokens: 4 }, output_tokens: 7, total_tokens: 12 } } },
   ]),
 };
 

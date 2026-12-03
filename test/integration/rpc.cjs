@@ -155,7 +155,9 @@ async function checkRegisteredRequests({ provider, recorded, profiles, relayCont
     const responsesFirstUser = vscode.LanguageModelChatMessage.User('RPC responses');
     const responses = await send('mock-responses', '/v1/responses', [responsesFirstUser]);
     const responsesTool = toolOf(responses.parts, 'call_responses', { q: 'response docs' });
-    assert.deepEqual(usageOf(responses.parts), { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12 });
+    assert.deepEqual(usageOf(responses.parts), {
+      prompt_tokens: 5, completion_tokens: 7, total_tokens: 12, prompt_tokens_details: { cached_tokens: 4 },
+    });
     assert.equal(responses.request.body.reasoning?.effort, 'low', 'Responses reasoning effort must survive RPC.');
     assert.equal(responses.request.body.tools[0].strict, false, 'RPC requests must retain the explicit non-strict Responses tool schema.');
     const responsesReplay = replayOf(responses.parts, 'responses');

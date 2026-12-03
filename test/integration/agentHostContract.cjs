@@ -10,15 +10,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const COMMIT = 'c4453f8ea430795f941c1b2ff6c9321135a74a02';
+const COMMIT = 'fd90a6deb021003d28f232fd2199a70348aa3d28';
 const SOURCE_FILES = Object.freeze({
   byokResponsesTranslation: {
     path: 'src/vs/platform/agentHost/node/copilot/byokResponsesTranslation.ts',
-    sha256: '9ca74c0f5d6c405ae894af80c783416948d9d4c6e46b95189b781a939190294e',
+    sha256: '067c16266408580348d13abb3397f3f729dc19dd1311b5880c7e5d4b727c402c',
   },
   agentHostByokLmHandler: {
     path: 'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostByokLmHandler.ts',
-    sha256: 'f8e8fa3ac8e7896490d0d1ba9cfe624a7cfc9d9c9518e8b92e00aad129ce6961',
+    sha256: '030e2b1bf36fea015ac41569fdc6e3cd067dc83880288d01f3d75e0011e93cf3',
   },
 });
 const DEFAULT_CACHE = path.resolve(__dirname, '../../.tmp/agent-host-contract', COMMIT);

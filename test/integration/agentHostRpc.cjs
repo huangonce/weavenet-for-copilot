@@ -75,7 +75,8 @@ async function checkAgentHostRegisteredRequests({ modelFor, recorded, token, too
     assert.equal(terminal.status, 'completed');
     assert.equal(body.output_text, 'mock answer');
     assert.equal(terminal.output_text, body.output_text);
-    assert.equal(terminal.usage.input_tokens_details.cached_tokens, 0, 'Known upstream limitation: cached usage is not preserved.');
+    assert.equal(terminal.usage.input_tokens_details.cached_tokens, { 'chat-completions': 60, messages: 10, responses: 4 }[apiType],
+      `${apiType}: cached input usage must survive the official bridge only when the relay reported it.`);
     const carrier = terminal.output.find(item => item.type === 'reasoning' && item.encrypted_content?.startsWith('weavenet-replay:v1:'));
     assert.ok(carrier, `${apiType}: real host serialization must retain the production opaque replay carrier.`);
     assert.equal(Object.hasOwn(carrier, 'metadata'), false, 'Wire replay cannot depend on arbitrary metadata.');
