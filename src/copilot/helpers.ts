@@ -32,17 +32,20 @@ export function getConfiguredSampling(
   return config.temperature === undefined ? { top_p: config.topP } : { temperature: config.temperature };
 }
 
-export function getConfiguredReasoningEffort(model: RoutedModel | undefined, options: ModelOptions): ReasoningEffort | undefined {
+export function getConfiguredReasoningEffort(model: RoutedModel | undefined, options: ModelOptions & { readonly configuredReasoningEffort?: ReasoningEffort }): ReasoningEffort | undefined {
   if (!model?.thinking) return undefined;
   const value = hostModelOption(options, 'reasoningEffort');
+  const candidates = [value, options.configuredReasoningEffort];
   if (model.apiType === 'messages' && model.claude?.thinkingMode === 'adaptive') {
     const efforts: readonly ClaudeEffort[] = model.claude.reasoningEfforts ?? ['low', 'medium', 'high', 'max'];
-    if (isClaudeEffort(value) && efforts.includes(value)) return value;
+    const requested = candidates.find((effort): effort is ClaudeEffort => isClaudeEffort(effort) && efforts.includes(effort));
+    if (requested) return requested;
     return model.claude.defaultReasoningEffort ?? (efforts.includes('high') ? 'high' : efforts[0]);
   }
   if (model.apiType !== 'messages' && model.openai?.reasoningEfforts?.length) {
-    if (isReasoningEffort(value) && model.openai.reasoningEfforts.includes(value)) return value;
-    return model.openai.defaultReasoningEffort;
+    const efforts = model.openai.reasoningEfforts;
+    return candidates.find((effort): effort is ReasoningEffort => isReasoningEffort(effort) && efforts.includes(effort))
+      ?? model.openai.defaultReasoningEffort;
   }
   return isReasoningEffort(value) ? value : 'high';
 }

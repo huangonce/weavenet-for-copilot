@@ -19,6 +19,7 @@ import {
   parseToolArguments,
 } from './helpers';
 import type { DebugLogger } from './requestDiagnostics';
+import { ResponsesCacheDiagnostics } from './responsesCacheDiagnostics';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
 import { hasProtocolReplayCarrier, prepareProtocolTools, reconcileProtocolText, reportProtocolReplay, warnProtocolReplayUnavailable } from './protocolState';
@@ -26,6 +27,8 @@ import type { ResponsesOutputItem, ToolCall } from '../relay/types';
 import { runResponseLifecycle } from './responseLifecycle';
 
 import type { ProtocolResponseContext } from './responseLifecycle';
+
+let cacheDiagnostics: ResponsesCacheDiagnostics | undefined;
 
 export async function provideOpenAIResponse(context: ProtocolResponseContext): Promise<void> {
   const { config, routedModel, model, messages, options, token, apiKey, debug } = context;
@@ -176,6 +179,7 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
     routedModel.openai?.replayReasoningContent === true,
     routedModel.openai?.assistantPhase !== false,
     encryptedReasoning, context.protocolIdentity,
+    { leadingInstructionsAsDeveloper: routedModel.openai?.developerRole !== false },
   );
   const hasImageInput = input.some((item) =>
     'content' in item && Array.isArray(item.content) && item.content.some((part) => part.type === 'input_image'));
@@ -226,7 +230,15 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
         output.thinking(text);
       },
       onResponsesOutputItems: (items) => { outputItems = cloneReplayState(items); },
-      onRequest: diagnostics.onRequest,
+      onResponsesSseTrace: config.debug ? diagnostics.onResponsesSseTrace : undefined,
+      onRequest: (protocol, metadata) => {
+        diagnostics.onRequest(protocol, metadata);
+        if (config.debug) {
+          cacheDiagnostics ??= new ResponsesCacheDiagnostics();
+          const summary = cacheDiagnostics.summarize(request);
+          debug(config, `Responses cache prefix: clientRequestId=${metadata.clientRequestId} cachePrefix=${JSON.stringify(summary)}`);
+        }
+      },
       onRequestSettled: diagnostics.onRequestSettled,
       onOpenAIUsage: diagnostics.onOpenAIUsage,
       onResponse: diagnostics.onResponse,
@@ -287,11 +299,14 @@ function logOpenAIRequest(debug: DebugLogger, config: ExtensionConfig, request: 
 function logResponsesRequest(debug: DebugLogger, config: ExtensionConfig, request: ResponsesRequest): void {
   if (!config.debug) return;
   const imageParts = countResponsesImages(request);
+  const firstItem = Array.isArray(request.input) ? request.input[0] : undefined;
+  const developerPrefix = firstItem !== undefined && 'role' in firstItem && firstItem.role === 'developer';
   debug(
     config,
     `OpenAI Responses request: model=${request.model}, inputItems=${typeof request.input === 'string' ? 1 : request.input.length}, `
       + `tools=${request.tools?.length ?? 0}, imageParts=${imageParts}, store=${Boolean(request.store)}, `
       + `promptCacheKey=${Boolean(request.prompt_cache_key)}, `
+      + `developerPrefix=${developerPrefix}, topLevelInstructions=${Boolean(request.instructions)}, `
       + `encryptedReasoning=${request.include?.includes('reasoning.encrypted_content') ?? false}, `
       + `reasoningSummary=${request.reasoning?.summary ?? 'off'}, `
       + `replayedReasoningItems=${countReplayedReasoningItems(request)}`,

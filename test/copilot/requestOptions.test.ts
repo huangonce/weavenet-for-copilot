@@ -126,6 +126,23 @@ describe.each(openAIProviders)('%s capability constraints', (apiType, provide, l
 });
 
 describe('protocol-specific request options', () => {
+  it.each(openAIProviders)('falls back to the supported host effort for %s', async (apiType, provide) => {
+    const current = context(apiType, {}, { thinking: true,
+      openai: { reasoningEfforts: ['low', 'medium'], defaultReasoningEffort: 'low' } });
+    current.options = snapshotChatResponseOptions({ toolMode: vscode.LanguageModelChatToolMode.Auto,
+      modelConfiguration: { reasoningEffort: 'medium' }, modelOptions: { reasoningEffort: 'max' } } as never);
+    await provide(current);
+    expect(apiType === 'responses' ? body().reasoning.effort : body().reasoning_effort).toBe('medium');
+  });
+
+  it('falls back to the supported host effort for adaptive Claude', async () => {
+    const current = context('messages', {}, { thinking: true,
+      claude: { thinkingMode: 'adaptive', reasoningEfforts: ['low', 'medium'], defaultReasoningEffort: 'low' } });
+    current.options = snapshotChatResponseOptions({ toolMode: vscode.LanguageModelChatToolMode.Auto,
+      modelConfiguration: { reasoningEffort: 'medium' }, modelOptions: { reasoningEffort: 'max' } } as never);
+    await provideClaudeResponse(current);
+    expect(body().output_config.effort).toBe('medium');
+  });
   it('uses max_completion_tokens when declared for Chat Completions', async () => {
     await provideOpenAIResponse(context('chat-completions', { max_tokens: 128 }, { openai: { tokenLimitField: 'max_completion_tokens' } }));
     expect(body().max_completion_tokens).toBe(128);

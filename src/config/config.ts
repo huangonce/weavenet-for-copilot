@@ -121,13 +121,16 @@ export function getConfig(profile?: ConnectionProfile): ExtensionConfig {
 }
 
 export function getProfileConfiguration(): ProfileConfiguration {
+  return { profiles: normalizeConnectionProfiles(readStoredProfiles()) };
+}
+
+export function readStoredProfiles(): unknown[] {
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
   // Intentionally reads only `globalValue`: connection profiles may carry
   // relay API keys, and workspace-level settings would write them into the
   // repo-committed .vscode/settings.json. Workspace profiles are silently
   // ignored to keep secrets out of the project files.
-  const profiles = normalizeConnectionProfiles(config.inspect<unknown[]>('profiles')?.globalValue ?? []);
-  return { profiles };
+  return config.inspect<unknown[]>('profiles')?.globalValue ?? [];
 }
 
 /** Warns at most once per invalid regex per extension process. */
@@ -200,7 +203,7 @@ function normalizeModels(values: unknown[]): ConfiguredModel[] {
   return models;
 }
 
-export function normalizeConnectionProfiles(values: unknown[]): ConnectionProfile[] {
+export function normalizeConnectionProfiles(values: unknown[], sources?: Map<string, Record<string, unknown>>): ConnectionProfile[] {
   const profiles: ConnectionProfile[] = [];
   const seenIds = new Set<string>();
   const seenNames = new Set<string>();
@@ -214,6 +217,7 @@ export function normalizeConnectionProfiles(values: unknown[]): ConnectionProfil
     if (!isValidProfileId(id) || !isValidProfileName(name) || !baseUrl || seenIds.has(id) || seenNames.has(name)) continue;
     seenIds.add(id);
     seenNames.add(name);
+    sources?.set(id, record);
     const includeModels = stringArray(record.includeModels);
     const excludeModels = stringArray(record.excludeModels);
     const models = Array.isArray(record.models) ? normalizeModels(record.models) : undefined;

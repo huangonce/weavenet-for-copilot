@@ -7,7 +7,7 @@ import { isCancellationError } from '../copilot/connectionRuntimeManager';
 import type { ConnectionProbeResult } from '../copilot/connectionDiagnostics';
 import type { ApiType, ConnectionProfile } from '../config/config';
 import { getConfig, getProfileConfiguration, isValidProfileName, normalizeConnectionProfiles } from '../config/config';
-import { errorMessage, restoreProfiles, runConnectionMutation, saveProfiles } from '../config/connectionMutations';
+import { editStoredProfile, errorMessage, readEditableProfiles, restoreProfiles, runConnectionMutation, saveProfiles } from '../config/connectionMutations';
 import { CONFIG_SECTION, VENDOR } from '../constants';
 import { t } from '../l10n';
 import { scheduleOpenRouterRefresh } from '../metadata/openrouterFallback';
@@ -91,18 +91,19 @@ export async function addConnection(provider: WeaveNetChatProvider): Promise<voi
   const apiKey = await provider.promptForRelayKeyValue(profile.name);
   if (!apiKey) return;
   const created = await runConnectionMutation(async () => {
-    const { profiles } = getProfileConfiguration();
+    const { stored, profiles } = readEditableProfiles();
     if (profiles.some((entry) => entry.name === profile.name)) {
       void vscode.window.showErrorMessage(t('A connection with this name already exists.'));
       return false;
     }
+    const updated = [...stored, profile];
     let configurationSaved = false;
     try {
-      await saveProfiles([...profiles, profile]);
+      await saveProfiles(updated);
       configurationSaved = true;
       await provider.storeRelayKey(profile, apiKey);
     } catch (error) {
-      if (configurationSaved) await restoreProfiles(profiles);
+      if (configurationSaved) await restoreProfiles(stored, updated);
       await provider.clearRelayKeyForProfile(profile).catch(() => undefined);
       void vscode.window.showErrorMessage(t('WeaveNet could not create “{0}”: {1}', profile.name, errorMessage(error)));
       return false;
@@ -178,7 +179,7 @@ export async function editConnection(provider: WeaveNetChatProvider): Promise<vo
   const profile = await promptConnectionDraft(oldProfile);
   if (!profile) return;
   const saved = await runConnectionMutation(async () => {
-    const { profiles } = getProfileConfiguration();
+    const { stored, profiles, sources } = readEditableProfiles();
     const current = profiles.find((entry) => entry.id === oldProfile.id);
     if (!current || !profilesEqual(current, oldProfile)) {
       void vscode.window.showErrorMessage(t('This connection was changed while editing. Please try again.'));
@@ -188,7 +189,8 @@ export async function editConnection(provider: WeaveNetChatProvider): Promise<vo
       void vscode.window.showErrorMessage(t('A connection with this name already exists.'));
       return false;
     }
-    const updated = profiles.map((entry) => entry.id === oldProfile.id ? profile : entry);
+    const source = sources.get(oldProfile.id)!;
+    const updated = stored.map(entry => entry === source ? editStoredProfile(source, current, profile) : entry);
     try {
       await saveProfiles(updated);
     } catch (error) {
@@ -212,22 +214,23 @@ export async function copyConnection(provider: WeaveNetChatProvider): Promise<vo
     validateInput: validateProfileName,
   });
   if (!name) return;
-  const copy = { ...source, id: randomUUID(), name: name.trim() };
+  const copyName = name.trim();
   const copied = await runConnectionMutation(async () => {
-    const { profiles } = getProfileConfiguration();
-    if (!profiles.some((entry) => entry.id === source.id)) {
+    const { profiles, stored } = readEditableProfiles();
+    const original = profiles.find(entry => entry.id === source.id);
+    if (!original) {
       void vscode.window.showErrorMessage(t('This connection was changed while copying it. Please try again.'));
       return false;
     }
-    if (profiles.some((entry) => entry.name === copy.name)) {
+    if (profiles.some((entry) => entry.name === copyName)) {
       void vscode.window.showErrorMessage(t('A connection with this name already exists.'));
       return false;
     }
-    await saveProfiles([...profiles, copy]);
+    await saveProfiles([...stored, { ...original, id: randomUUID(), name: copyName }]);
     return true;
   });
   if (!copied) return;
-  void vscode.window.showInformationMessage(t('WeaveNet connection “{0}” copied without its API key.', copy.name));
+  void vscode.window.showInformationMessage(t('WeaveNet connection “{0}” copied without its API key.', copyName));
   await provider.refreshModels();
 }
 
@@ -241,20 +244,21 @@ export async function deleteConnection(provider: WeaveNetChatProvider): Promise<
   );
   if (!choice) return;
   const deleted = await runConnectionMutation(async () => {
-    const { profiles } = getProfileConfiguration();
-    if (!profiles.some((entry) => entry.id === profile.id)) {
+    const { stored, profiles, sources } = readEditableProfiles();
+    const current = profiles.find(entry => entry.id === profile.id);
+    if (!current) {
       void vscode.window.showErrorMessage(t('This connection was already deleted.'));
       return false;
     }
-    const remaining = profiles.filter((entry) => entry.id !== profile.id);
+    const remaining = stored.filter(entry => entry !== sources.get(profile.id));
     let configurationSaved = false;
     try {
       await saveProfiles(remaining);
       configurationSaved = true;
-      await provider.clearRelayKeyForProfile(profile);
+      await provider.clearRelayKeyForProfile(current);
       return true;
     } catch (error) {
-      if (configurationSaved) await restoreProfiles(profiles);
+      if (configurationSaved) await restoreProfiles(stored, remaining);
       void vscode.window.showErrorMessage(t('WeaveNet could not delete “{0}”: {1}', profile.name, errorMessage(error)));
       return false;
     }
@@ -277,28 +281,36 @@ export async function clearAllConnections(provider: WeaveNetChatProvider): Promi
     t('Clear All Connections'),
   );
   if (!choice) return;
+  const confirmedIds = new Set(profiles.map(profile => profile.id));
   const cleared = await runConnectionMutation(async () => {
-    const { profiles: currentProfiles } = getProfileConfiguration();
+    const { stored, profiles: latest, sources } = readEditableProfiles();
+    const currentProfiles = latest.filter(profile => confirmedIds.has(profile.id));
     if (!currentProfiles.length) {
       void vscode.window.showInformationMessage(t('WeaveNet has no Relay connections to clear.'));
-      return false;
+      return undefined;
     }
+    const selected = new Set<unknown>(currentProfiles.map(profile => sources.get(profile.id)));
+    const remaining = stored.filter(entry => !selected.has(entry));
     let configurationSaved = false;
     try {
-      await saveProfiles([]);
+      await saveProfiles(remaining);
       configurationSaved = true;
-      await provider.clearAllRelayKeys(currentProfiles);
-      return true;
+      if (remaining.length) await provider.clearAllRelayKeys(currentProfiles, false);
+      else await provider.clearAllRelayKeys(currentProfiles);
+      return currentProfiles;
     } catch (error) {
-      if (configurationSaved) await restoreProfiles(currentProfiles);
+      if (configurationSaved) await restoreProfiles(stored, remaining);
       void vscode.window.showErrorMessage(t('WeaveNet could not clear all Relay connections and API keys: {0}', errorMessage(error)));
-      return false;
+      return undefined;
     }
   });
   if (!cleared) return;
-  await clearAllDiagnosticsBestEffort(provider);
+  const allRemoved = !readEditableProfiles().stored.length;
+  if (allRemoved) await clearAllDiagnosticsBestEffort(provider);
+  else for (const profile of cleared) await clearDiagnosticsBestEffort(provider, profile);
   await provider.refreshModels();
-  void vscode.window.showInformationMessage(t('All WeaveNet Relay connections and their API keys were cleared.'));
+  void vscode.window.showInformationMessage(allRemoved ? t('All WeaveNet Relay connections and their API keys were cleared.')
+    : t('{0} confirmed WeaveNet connection(s) and their API keys were cleared.', cleared.length));
 }
 
 export async function testConnection(provider: WeaveNetChatProvider): Promise<void> {
@@ -585,6 +597,7 @@ function formatProbeResult(probe: ConnectionProbeResult): string {
     probe.requestId ? t('request {0}', probe.requestId) : undefined,
     t('{0} ms', probe.elapsedMs),
   ].filter(Boolean).join(', ');
-  const reason = probe.failure?.message ?? probe.skippedReason;
+  const reason = probe.failure?.message ?? (probe.skippedReason === 'outputLimitDisabled'
+    ? t('This model disables output limits, so the bounded generation test was skipped.') : probe.skippedReason);
   return `${probe.probe}: ${probe.verdict}${metadata ? ` (${metadata})` : ''}${reason ? ` — ${reason}` : ''}`;
 }

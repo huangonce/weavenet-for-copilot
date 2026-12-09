@@ -43,8 +43,9 @@ export interface SseReaderOptions {
   readonly idleTimeoutMs: number;
   readonly token?: CancellationToken;
   readonly maxEventBytes?: number;
+  readonly includeEventType?: boolean;
   /** Return true only when this protocol has received its terminal event. */
-  readonly onEventData: (data: string) => boolean;
+  readonly onEventData: (data: string, eventType?: string) => boolean;
 }
 
 export interface SafeResponseMetadata {
@@ -129,6 +130,7 @@ export async function readSseStream(response: Response, options: SseReaderOption
 class SseDataParser {
   private line = '';
   private readonly data: string[] = [];
+  private eventType: string | undefined;
   private eventBytes = 0;
   private skipLineFeed = false;
   private readonly maxEventBytes: number;
@@ -176,19 +178,23 @@ class SseDataParser {
     this.line = '';
     if (!line) {
       const data = this.data.length > 0 ? this.data.join('\n') : undefined;
+      const eventType = this.eventType;
       this.data.length = 0;
+      this.eventType = undefined;
       this.eventBytes = 0;
-      return data !== undefined && this.options.onEventData(data);
+      if (data === undefined) return false;
+      return eventType === undefined ? this.options.onEventData(data) : this.options.onEventData(data, eventType);
     }
     // Include field/comment line endings in the local event memory budget.
     this.reserve(1);
     if (line.startsWith(':')) return false;
     const colon = line.indexOf(':');
     const field = colon < 0 ? line : line.slice(0, colon);
-    if (field !== 'data') return false;
+    if (field !== 'data' && !(field === 'event' && this.options.includeEventType)) return false;
     let value = colon < 0 ? '' : line.slice(colon + 1);
     if (value.startsWith(' ')) value = value.slice(1);
-    this.data.push(value);
+    if (field === 'data') this.data.push(value);
+    else this.eventType = value;
     return false;
   }
 }

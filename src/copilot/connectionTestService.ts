@@ -130,7 +130,7 @@ export class ConnectionTestService {
       const candidates = new Map<ApiType, RoutedModel>();
       for (const model of catalog) {
         const existing = candidates.get(model.apiType);
-        if (!existing || (model.apiType === 'chat-completions'
+        if (!existing || (model.apiType !== 'messages'
           && existing.openai?.tokenLimitField === 'omit' && model.openai?.tokenLimitField !== 'omit')) {
           candidates.set(model.apiType, model);
         }
@@ -140,6 +140,13 @@ export class ConnectionTestService {
         const prefix = apiType === 'messages' ? 'claude' : apiType === 'responses' ? 'responses' : 'openai';
         const endpoint = apiType === 'messages' ? '/messages' : apiType === 'responses' ? '/responses' : '/chat/completions';
         const tokenLimitField = model.openai?.tokenLimitField ?? 'max_tokens';
+        if (apiType === 'responses' && tokenLimitField === 'omit') {
+          for (const mode of ['nonStreaming', 'streaming'] as const) {
+            probes.push({ probe: `responses.${mode}`, endpointPath: endpoint, evidenceModelId: modelId,
+              startedAt: Date.now(), elapsedMs: 0, verdict: 'skipped', skippedReason: 'outputLimitDisabled' });
+          }
+          continue;
+        }
         const operation = (stream: boolean) => {
           if (apiType === 'messages') return client.testClaudeMessages(modelId, stream, token);
           if (apiType === 'responses') return client.testOpenAIResponses(modelId, stream, token);

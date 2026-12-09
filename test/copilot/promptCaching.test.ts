@@ -9,7 +9,7 @@ import { createProtocolContext, jsonResponse as response, requestBody as body } 
 
 const tool = { name: 'search', description: 'Search documents', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } };
 const text = (value: string) => new vscode.LanguageModelTextPart(value);
-const system = () => ({ role: 3, content: [text('Follow the instructions.')], name: undefined });
+const system = (value = 'Follow the instructions.') => ({ role: 3, content: [text(value)], name: undefined });
 let settings: Record<string, unknown>;
 
 beforeEach(() => {
@@ -126,6 +126,75 @@ describe.each([
       expect(body(fetch, 1).prompt_cache_key).toBe(request.prompt_cache_key);
       expect(current.debug.mock.calls.map(([, message]) => message).join('\n')).not.toContain('stable-user-key');
     }
+  });
+});
+
+describe('Responses cacheable instruction prefix', () => {
+  it('correlates concurrent prefix diagnostics to the transport request and skips diagnostics with debug off', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response({ status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] },
+    ] }));
+    const enabled = [context('responses'), context('responses')];
+    settings.debug = false;
+    const disabled = context('responses');
+    await Promise.all([...enabled, disabled].map(current => provideResponsesResponse(current)));
+
+    const ids = enabled.map(current => {
+      const lines = current.debug.mock.calls.map(([, message]) => String(message));
+      const prefixLines = lines.filter(line => line.includes(' cachePrefix='));
+      expect(prefixLines).toHaveLength(1);
+      const id = /clientRequestId=([\w-]+)/u.exec(prefixLines[0])?.[1];
+      expect(id).toEqual(expect.any(String));
+      expect(lines.find(line => line.includes('transport started:'))).toContain(`clientRequestId=${id}`);
+      expect(lines.find(line => line.includes('request completed:'))).toContain(`clientRequestId=${id}`);
+      return id;
+    });
+    expect(new Set(ids).size).toBe(2);
+    expect(disabled.debug.mock.calls.map(([, message]) => message).join('\n')).not.toContain(' cachePrefix=');
+    const bodies = fetch.mock.calls.map(([, init]) => init?.body);
+    expect(bodies).toHaveLength(3);
+    expect(new Set(bodies).size).toBe(1);
+  });
+
+  it.each([
+    { id: 'gpt-6.2-astra', developerRole: undefined },
+    { id: 'company-relay-alias', developerRole: undefined },
+    { id: 'provider/model', developerRole: true },
+  ])('places the reusable preamble in a developer message for $id', async ({ id, developerRole }) => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response({ status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] },
+    ] }));
+    const current = context('responses', { id, openai: { developerRole } });
+    await provideResponsesResponse(current);
+    expect(body(fetch)).toMatchObject({ input: [
+      { type: 'message', role: 'developer', content: 'Follow the instructions.' },
+      { role: 'user', content: 'first' },
+      { role: 'assistant', content: [{ type: 'output_text', text: 'previous answer' }] },
+      { role: 'user', content: 'second' },
+    ], store: false });
+    expect(body(fetch)).not.toHaveProperty('instructions');
+    expect(body(fetch)).not.toHaveProperty('prompt_cache_key');
+    expect(current.debug.mock.calls.map(([, message]) => message).join('\n')).toContain('developerPrefix=true, topLevelInstructions=false');
+    expect(current.debug.mock.calls.map(([, message]) => message).join('\n')).not.toContain('Follow the instructions.');
+  });
+
+  it.each([true, false])('preserves leading text and later instructions with developerRole=%s', async (developerRole) => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response({ status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] },
+    ] }));
+    const current = context('responses', { openai: { developerRole } });
+    current.messages = snapshotChatRequest([
+      system('Stable instruction one.'), system('Stable instruction two.'), vscode.LanguageModelChatMessage.User('first'),
+      system('Turn instruction.'), vscode.LanguageModelChatMessage.User('second'),
+    ] as never);
+
+    await provideResponsesResponse(current);
+    const users = [{ role: 'user', content: 'first' }, { role: 'user', content: 'second' }];
+    const prefix = 'Stable instruction one.\n\nStable instruction two.';
+    expect(body(fetch)).toMatchObject(developerRole ? {
+      input: [{ type: 'message', role: 'developer', content: prefix }, ...users],
+      instructions: 'Turn instruction.',
+    } : { input: users, instructions: `${prefix}\n\nTurn instruction.` });
   });
 });
 

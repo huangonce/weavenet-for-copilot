@@ -603,6 +603,21 @@ async function checkReviewedToolBoundaries(provider, modelFor, recorded, control
     { type: 'content_block_stop', index: 1 },
   ];
   const cases = [
+    { label: 'Chat duplicate tool IDs', model: 'mock-chat', tools: 0, fails: true, body: sseBody([
+      { choices: [{ delta: { tool_calls: [0, 1].map(index => ({ index, id: 'repeated', type: 'function',
+        function: { name: 'nested', arguments: '{}' } })) }, finish_reason: 'tool_calls' }] },
+    ]) + 'data: [DONE]\n\n' },
+    { label: 'Responses mixed snapshots and deltas', model: 'mock-responses', tools: 0, text: 'First. Second.', body: sseBody([
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'm1', role: 'assistant', phase: 'commentary',
+        content: [{ type: 'output_text', text: 'First. ' }] } },
+      { type: 'response.output_text.delta', output_index: 1, item_id: 'm2', content_index: 0, delta: 'Second.' },
+      { type: 'response.completed', response: { status: 'completed' } },
+    ]) },
+    { label: 'Responses terminal reasoning summary', model: 'mock-responses', tools: 0, summary: 'Visible summary', body: sseBody([
+      { type: 'response.completed', response: { status: 'completed', output: [
+        { type: 'reasoning', id: 'r1', summary: [{ type: 'summary_text', text: 'Visible summary' }] },
+      ] } },
+    ]) },
     { label: 'Chat append-only nested arguments', model: 'mock-chat', tools: 1, body: sseBody([
       ...['{"a":', '{"a":1}', '}'].map((fragment, index) => ({ choices: [{ delta: { tool_calls: [{ index: 0,
         ...(index === 0 ? { id: 'boundary_call' } : {}), function: { ...(index === 0 ? { name: 'nested' } : {}), arguments: fragment },
@@ -632,6 +647,8 @@ async function checkReviewedToolBoundaries(provider, modelFor, recorded, control
       const calls = parts.filter(part => part instanceof vscode.LanguageModelToolCallPart);
       assert.equal(calls.length, test.tools, test.label);
       if (calls.length) assert.deepEqual(calls[0].input, { a: { a: 1 } }, test.label);
+      if (test.text) assert.equal(parts.filter(part => part instanceof vscode.LanguageModelTextPart).map(part => part.value).join(''), test.text, test.label);
+      if (test.summary) assert.equal(parts.flatMap(part => part.value ?? []).join(''), test.summary, test.label);
       if (test.model === 'mock-claude') assert.equal(parts.filter(part => part instanceof vscode.LanguageModelTextPart).map(part => part.value).join(''), 'visible text', test.label);
       assert.equal(recorded.slice(before).filter(entry => entry.method === 'POST').length, 1, `${test.label}: no generation retry`);
     }

@@ -150,6 +150,26 @@ describe('RelayClient', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['O', ''])('accepts a one-token Chat probe stopped by length with content %j', async content => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content }, finish_reason: 'length' }],
+    }), { headers: { 'content-type': 'application/json' } }));
+    await expect(client().testOpenAIChatCompletion('tiny')).resolves.toMatchObject({ termination: 'finish_reason' });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ max_tokens: 1 });
+  });
+
+  it.each([{}, null, [], { status: 'completed' }, { output: [] }, { status: 'queued', output: [] },
+    { status: 'completed', output: [{}] }])('rejects non-Responses or nonterminal JSON from the probe: %j', async payload => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(payload), { headers: { 'content-type': 'application/json' } }));
+    await expect(client().testOpenAIResponses('tiny')).rejects.toThrow();
+  });
+
+  it('accepts an explicitly incomplete Responses envelope with no output from a bounded probe', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ status: 'incomplete', output: [] }),
+      { headers: { 'content-type': 'application/json' } }));
+    await expect(client().testOpenAIResponses('tiny')).resolves.toMatchObject({ termination: 'incomplete' });
+  });
+
   it('probes OpenAI Responses with a single bounded POST and reports completion', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       id: 'resp_1',

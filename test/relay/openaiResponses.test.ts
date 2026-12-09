@@ -47,6 +47,22 @@ function streamState() {
 }
 
 describe('Responses SSE parsing', () => {
+  it('orders missing content parts and emits only the unseen text or refusal suffix', async () => {
+    const cb = callbacks();
+    const content = [{ type: 'output_text', text: 'A' }, { type: 'refusal', refusal: 'BC' }];
+    const events = [
+      { type: 'response.refusal.delta', output_index: 0, content_index: 1, delta: 'B' },
+      { type: 'response.content_part.done', output_index: 0, content_index: 0, part: content[0] },
+      { type: 'response.refusal.done', output_index: 0, content_index: 1, refusal: 'BC' },
+      { type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content }] } },
+    ];
+    const result = await processResponsesStream(sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`)), cb, 1_000);
+    expect(result).toMatchObject({ terminal: true, parts: 2 });
+    expect(cb.onContent).toHaveBeenCalledExactlyOnceWith('A');
+    expect(cb.onRefusal).toHaveBeenCalledExactlyOnceWith('BC');
+    expect(cb.onContent.mock.invocationCallOrder[0]).toBeLessThan(cb.onRefusal.mock.invocationCallOrder[0]);
+  });
+
   it('streams text deltas and reports the completed terminal event', () => {
     const cb = callbacks();
     const tools = new Map<number, ToolCall>();
@@ -318,18 +334,37 @@ describe('streamOpenAIResponses', () => {
   it('performs a streaming request and reports the completed terminal event', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(sseResponse([
       'data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi"}\n\n',
-      'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}\n\n',
+      'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}}\n\n',
     ]));
     const cb = callbacks();
     await streamOpenAIResponses({
       baseUrl: 'https://relay.example.test/v1', headers: {}, requestTimeoutMs: 100, streamIdleTimeoutMs: 100,
     }, responsesRequest(), cb);
-    expect(cb.onContent).toHaveBeenCalledWith('hi');
+    expect(cb.onContent).toHaveBeenCalledExactlyOnceWith('hi');
     expect(cb.onStreamEnd).toHaveBeenCalledWith('Responses', 'completed');
     expect(cb.onResponse).toHaveBeenCalledWith('Responses', 200, expect.stringContaining('text/event-stream'), expect.objectContaining({ clientRequestId: expect.any(String) }));
   });
 
-  it('rejects a terminal-only stream instead of silently completing', async () => {
+  it.each([
+    { type: 'output_text', text: 'answer' },
+    { type: 'refusal', refusal: 'I cannot answer' },
+  ])('emits $type carried only in the terminal snapshot', async (content) => {
+    const output = [{ type: 'message', role: 'assistant', phase: 'final_answer', content: [content] }];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(sseResponse([
+      `data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`,
+    ]));
+    const cb = callbacks();
+    await streamOpenAIResponses({
+      baseUrl: 'https://relay.example.test/v1', headers: {}, requestTimeoutMs: 100, streamIdleTimeoutMs: 100,
+    }, responsesRequest(), cb);
+    if (content.text) expect(cb.onContent).toHaveBeenCalledExactlyOnceWith(content.text);
+    else expect(cb.onRefusal).toHaveBeenCalledExactlyOnceWith(content.refusal);
+    expect(cb.onResponsesOutputItems).toHaveBeenCalledExactlyOnceWith(output);
+    expect(cb.onStreamEnd).toHaveBeenCalledExactlyOnceWith('Responses', 'completed');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a terminal event with no output instead of silently completing', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(sseResponse([
       'data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}\n\n',
       'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}\n\n',
@@ -338,6 +373,21 @@ describe('streamOpenAIResponses', () => {
       baseUrl: 'https://relay.example.test/v1', headers: {}, requestTimeoutMs: 100, streamIdleTimeoutMs: 100,
     }, responsesRequest(), callbacks())).rejects.toThrow('without any text, reasoning, or tool calls');
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('bounds event trace runs and still counts the terminal output', async () => {
+    const frames = Array.from({ length: 260 }, (_, index) =>
+      `data: {"type":"${index % 2 ? 'response.in_progress' : 'response.created'}"}\n\n`);
+    frames.push('data: {"type":"response.completed","response":{"output":[]}}\n\n');
+    const onResponsesSseTrace = vi.fn();
+    await expect(processResponsesStream(sseResponse(frames), { ...callbacks(), onResponsesSseTrace }, 100))
+      .resolves.toMatchObject({ terminal: true, termination: 'completed', parts: 0 });
+    expect(onResponsesSseTrace).toHaveBeenCalledExactlyOnceWith({
+      events: expect.arrayContaining([{ type: 'response.created', count: 1 }]),
+      omittedEvents: 5,
+      completedOutput: {},
+    });
+    expect(onResponsesSseTrace.mock.calls[0][0].events).toHaveLength(256);
   });
 
   it('reports an incomplete terminal event when the upstream truncates the response', async () => {

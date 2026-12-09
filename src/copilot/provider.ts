@@ -139,8 +139,8 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     await this.auth.clearProfileApiKey(profile);
   }
 
-  async clearAllRelayKeys(profiles: readonly ConnectionProfile[]): Promise<void> {
-    await this.auth.clearAllRelayApiKeys(profiles);
+  async clearAllRelayKeys(profiles: readonly ConnectionProfile[], includeGlobalLegacyKeys = true): Promise<void> {
+    await this.auth.clearAllRelayApiKeys(profiles, includeGlobalLegacyKeys);
   }
 
   async migrateRelayKeys(profiles: readonly ConnectionProfile[]): Promise<void> {

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { ConnectionProfile } from './config';
+import { normalizeConnectionProfiles, readStoredProfiles } from './config';
 import { CONFIG_SECTION } from '../constants';
 import { t } from '../l10n';
 
@@ -27,16 +28,49 @@ export function runConnectionMutation<T>(operation: () => Promise<T>): Promise<T
   return queued.result;
 }
 
+/** Commands operate on selectable profiles but write back the original settings records. */
+export function readEditableProfiles() {
+  const stored = readStoredProfiles();
+  const sources = new Map<string, Record<string, unknown>>();
+  const profiles = normalizeConnectionProfiles(stored, sources);
+  return { stored, profiles, sources };
+}
+
+export function editStoredProfile(source: Record<string, unknown>, previous: ConnectionProfile, edited: ConnectionProfile): Record<string, unknown> {
+  const result = { ...source };
+  for (const key of ['name', 'baseUrl', 'apiType', 'includeModels', 'excludeModels', 'models'] as const) {
+    if (JSON.stringify(previous[key]) === JSON.stringify(edited[key])) continue;
+    if (edited[key] === undefined) delete result[key];
+    else result[key] = edited[key];
+  }
+  return result;
+}
+
 /** Persists the connection pool as the only workspace-independent mutable setting. */
-export async function saveProfiles(profiles: ConnectionProfile[]): Promise<void> {
+export async function saveProfiles(profiles: readonly unknown[]): Promise<void> {
   const configuration = vscode.workspace.getConfiguration(CONFIG_SECTION);
   await configuration.update('profiles', profiles, vscode.ConfigurationTarget.Global);
 }
 
 /** Best-effort rollback of a failed mutation; a rollback failure is surfaced but never thrown. */
-export async function restoreProfiles(profiles: ConnectionProfile[]): Promise<void> {
+export async function restoreProfiles(previous: readonly unknown[], written: readonly unknown[]): Promise<void> {
   try {
-    await saveProfiles(profiles);
+    const current = readStoredProfiles();
+    if (JSON.stringify(current) === JSON.stringify(written)) {
+      await saveProfiles(previous);
+      return;
+    }
+    // Secret storage is asynchronous. Undo our additions/removals without
+    // overwriting settings saved by another window while it was pending.
+    const added = new Set(written.filter(entry => !previous.includes(entry)).map(entry => JSON.stringify(entry)));
+    const restored = current.filter(entry => !added.has(JSON.stringify(entry)));
+    const currentIds = new Set(normalizeConnectionProfiles(restored).map(profile => profile.id));
+    previous.forEach((entry, index) => {
+      if (written.includes(entry)) return;
+      const [removed] = normalizeConnectionProfiles([entry]);
+      if (removed && !currentIds.has(removed.id)) restored.splice(index, 0, entry);
+    });
+    await saveProfiles(restored);
   } catch (error) {
     void vscode.window.showErrorMessage(t('WeaveNet could not restore the connection configuration: {0}', errorMessage(error)));
   }

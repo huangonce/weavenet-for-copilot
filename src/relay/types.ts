@@ -166,6 +166,7 @@ export interface OpenAIRequestCapabilities {
   samplingEfforts?: ReasoningEffort[];
   /** Standard image schema is the default; legacy mode retains documented relay-specific hints. */
   imageCompatibility?: 'standard' | 'legacy-relay';
+  /** Chat Completions opts in to developer messages; Responses can opt out. */
   developerRole?: boolean;
   clientRequestId?: boolean;
   reasoningEfforts?: ReasoningEffort[];
@@ -238,6 +239,7 @@ export type ResponsesInputItem =
       content: string | ResponsesInputContentPart[];
       phase?: 'commentary' | 'final_answer' | null;
     }
+  | { type: 'message'; role: 'developer'; content: string }
   | { type: 'function_call_output'; call_id: string; output: string }
   | { type: 'function_call'; call_id: string; name: string; arguments: string }
   | {
@@ -350,6 +352,9 @@ export interface ResponsesStreamEvent {
   summary_index?: number;
   /** Text delta for output_text/refusal/reasoning events. */
   delta?: string;
+  text?: string;
+  refusal?: string;
+  part?: ResponsesMessageOutputContentPart;
   /** Complete arguments for function_call_arguments.done events. */
   arguments?: string;
   item?: ResponsesOutputItem;
@@ -519,12 +524,20 @@ export interface ClaudeStreamEvent {
 /** Protocol family used in diagnostics and error attribution. */
 export type RelayProtocol = 'OpenAI' | 'Responses' | 'Claude';
 
+export interface ResponsesSseTrace {
+  readonly events: ReadonlyArray<{ readonly type: string; readonly count: number; readonly sseEvent?: string }>;
+  readonly omittedEvents?: number;
+  readonly completedOutput?: Readonly<Record<string, number>> | 'missing' | 'invalid';
+}
+
 export interface StreamCallbacks {
   onContent(text: string): void;
   onReasoning(text: string): void;
   onToolCall(toolCall: ToolCall): void;
   /** Complete native output for replay, including reasoning and encrypted content. */
   onResponsesOutputItems?(items: readonly ResponsesOutputItem[]): void;
+  /** Temporary protocol diagnostics containing only event types and output item counts. */
+  onResponsesSseTrace?(trace: ResponsesSseTrace): void;
   onClaudeAssistantContent?(blocks: readonly ClaudeContentBlock[]): void;
   onClaudeStopReason?(reason: string): void;
   /** Request metadata only; request bodies, URLs, and headers are never exposed. */

@@ -218,6 +218,27 @@ describe('configured protocol connection diagnostics', () => {
     expect(result.probes[1].failure?.message).toContain('bounded generation tests');
   });
 
+  it('skips both Responses POSTs when all eligible models disable output limits', async () => {
+    const profile: ConnectionProfile = { ...PROFILE, apiType: 'responses', models: [{ id: 'same', openai: { tokenLimitField: 'omit' } }] };
+    const { instance, store } = service(profile);
+    const post = vi.spyOn(RelayClient.prototype, 'testOpenAIResponses');
+    const result = await instance.test(profile);
+    expect(post).not.toHaveBeenCalled();
+    expect(result.probes.slice(1)).toEqual(['responses.nonStreaming', 'responses.streaming'].map(probe =>
+      expect.objectContaining({ probe, verdict: 'skipped', skippedReason: 'outputLimitDisabled', evidenceModelId: 'same' })));
+    expect(result.overall).toBe('success');
+    expect(store.get(profile, diagnosticsOptions())?.capabilities.responses?.mode).toBe('unknown');
+  });
+
+  it('selects a bounded Responses model ahead of an alphabetically earlier model with limits disabled', async () => {
+    const profile: ConnectionProfile = { ...PROFILE, apiType: 'responses', models: [{ id: 'a-omit', openai: { tokenLimitField: 'omit' } }] };
+    const { instance } = service(profile);
+    const post = vi.spyOn(RelayClient.prototype, 'testOpenAIResponses').mockResolvedValue({
+      endpoint: '/responses', status: 200, responseType: 'json', stream: false });
+    await instance.test(profile);
+    expect(post.mock.calls.map(([id, stream]) => [id, stream])).toEqual([['same', false], ['same', true]]);
+  });
+
   it('selects a bounded Chat candidate even when an unbounded model sorts first', async () => {
     const profile = { ...PROFILE, models: [
       { id: 'z-safe', openai: { tokenLimitField: 'max_tokens' as const } },

@@ -13,6 +13,7 @@ export type ConnectionProbeId =
 export type ConnectionProbeVerdict = 'supported' | 'unsupported' | 'indeterminate' | 'skipped';
 
 export type ConnectionProbeSkipReason =
+  | 'outputLimitDisabled'
   | 'modelsUnavailable'
   | 'noOpenAIModel'
   | 'noClaudeModel';
@@ -92,14 +93,12 @@ export function deriveConnectionCapabilities(probes: readonly ConnectionProbeRes
 export function deriveDiagnosticsOverall(probes: readonly ConnectionProbeResult[]): ConnectionDiagnosticsSnapshot['overall'] {
   const models = probes.find((probe) => probe.probe === 'models');
   if (!models || models.verdict !== 'supported') return 'failed';
-  // A single-model relay intentionally skips the other protocol; skipped probes
-  // are not failures. The /responses availability probe is informational: it is
-  // free (GET), so it must not downgrade overall health.
+  // A declared model may forbid bounded generation. Directory-only success
+  // leaves its generation capabilities explicitly skipped and unknown.
   const executed = probes.filter((probe) =>
     probe.probe !== 'models'
     && probe.probe !== 'openai.responses'
     && probe.verdict !== 'skipped');
-  return executed.length > 0 && executed.every((probe) => probe.verdict === 'supported')
-    ? 'success'
-    : 'degraded';
+  if (executed.length === 0) return probes.some(probe => probe.skippedReason === 'outputLimitDisabled') ? 'success' : 'degraded';
+  return executed.every(probe => probe.verdict === 'supported') ? 'success' : 'degraded';
 }

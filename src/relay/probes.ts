@@ -54,7 +54,7 @@ export async function probeOpenAIChatCompletion(
   await throwIfNotOk(response, options.streamIdleTimeoutMs, token);
   const callbacks = emptyProbeCallbacks();
   if (!stream) {
-    await processOpenAIFullResponse(response, callbacks, options.streamIdleTimeoutMs, token, MAX_PROBE_RESPONSE_BYTES);
+    await processOpenAIFullResponse(response, callbacks, options.streamIdleTimeoutMs, token, MAX_PROBE_RESPONSE_BYTES, true);
     return { endpoint: '/chat/completions', ...metadata, stream: false, termination: 'finish_reason' };
   }
   requireEventStream(metadata.responseType, 'OpenAI');

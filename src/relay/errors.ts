@@ -45,6 +45,8 @@ export function createRelayResponseParseError(
   return new RelayResponseParseError(status, classifyResponse(contentType, body), endpointPath, requestId);
 }
 
+type IncompleteStreamReason = 'missing-terminal-event' | 'empty-response' | 'missing-terminal-empty-response';
+
 export class RelayStreamError extends Error {
   constructor(
     message: string,
@@ -53,6 +55,7 @@ export class RelayStreamError extends Error {
     readonly upstreamType?: string,
     readonly requestId?: string,
     readonly rateLimited = false,
+    readonly reason?: IncompleteStreamReason,
   ) {
     super(message);
     this.name = 'RelayStreamError';
@@ -137,14 +140,14 @@ export function createRelayStreamError(
 
 export function createIncompleteStreamError(
   protocol: RelayStreamError['protocol'],
-  reason: 'missing-terminal-event' | 'empty-response' | 'missing-terminal-empty-response',
+  reason: IncompleteStreamReason,
 ): RelayStreamError {
   const message = reason === 'empty-response'
     ? `Relay ${protocol} stream completed without any text, reasoning, or tool calls.`
     : reason === 'missing-terminal-empty-response'
       ? `Relay ${protocol} stream ended without a response or terminal event.`
       : `Relay ${protocol} stream ended before its terminal event was received.`;
-  return new RelayStreamError(message, protocol);
+  return new RelayStreamError(message, protocol, undefined, undefined, undefined, false, reason);
 }
 
 function classifyResponse(

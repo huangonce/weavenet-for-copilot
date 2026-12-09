@@ -1,4 +1,9 @@
 {
+  "{0} confirmed WeaveNet connection(s) and their API keys were cleared.": "已清除确认的 {0} 个 WeaveNet 连接及其 API 密钥。",
+  "This model disables output limits, so the bounded generation test was skipped.": "此模型禁用了输出上限，已跳过限额生成测试。",
+  "The Relay completed the response without any text, reasoning, or tool calls.": "中转站已结束响应，但没有返回正文、推理或工具调用。",
+  "The Relay response stream ended without any output or completion event.": "中转站响应流已结束，未收到任何输出或结束事件。",
+  "The Relay response stream ended before the completion event arrived.": "中转站响应流在收到结束事件前已断开。",
   "Claude native": "Claude 原生 API",
   "OpenAI compatible": "兼容 OpenAI API",
   "API key required": "需要 API 密钥",

@@ -9,6 +9,7 @@ import type {
   RequestDiagnosticsMetadata,
   RequestTransportDiagnosticsMetadata,
   ResponseDiagnosticsMetadata,
+  ResponsesSseTrace,
 } from '../relay/types';
 
 export interface RequestDiagnostics {
@@ -20,6 +21,7 @@ export interface RequestDiagnostics {
   onRequestSettled: (protocol: RelayProtocol, metadata: RequestTransportDiagnosticsMetadata) => void;
   onOpenAIFinishReason: (reason: string) => void;
   onOpenAIUsage: (usage: OpenAIUsage) => void;
+  onResponsesSseTrace: (trace: ResponsesSseTrace) => void;
   onClaudeUsage: (usage: ClaudeUsage, responseId?: string) => void;
   getUsage(): OpenAIUsage | undefined;
   onResponse: (protocol: RelayProtocol, status: number, contentType: string, metadata?: ResponseDiagnosticsMetadata) => void;
@@ -52,6 +54,7 @@ export function createRequestDiagnostics(
   let responseStatus: number | undefined;
   let responseContentType: string | undefined;
   let terminalEvent: string | undefined;
+  let responsesSseTrace: ResponsesSseTrace | undefined;
   let finishReason: string | undefined;
   let responseMetadata: ResponseDiagnosticsMetadata | undefined;
   let requestMetadata: RequestDiagnosticsMetadata | undefined;
@@ -72,7 +75,8 @@ export function createRequestDiagnostics(
       + formatTransportMetadata(transportMetadata)
       + formatResponseMetadata(responseMetadata)
       + formatUsage(protocol, usage)
-      + (usageResponseId ? ` usageResponseId=${safeDiagnosticValue(usageResponseId)}` : '');
+      + (usageResponseId ? ` usageResponseId=${safeDiagnosticValue(usageResponseId)}` : '')
+      + (responsesSseTrace ? ` sseTrace=${JSON.stringify(responsesSseTrace)}` : '');
   const markFirstOutput = (): void => {
     firstOutputAt ??= Date.now();
   };
@@ -170,6 +174,9 @@ export function createRequestDiagnostics(
       responseMetadata = metadata;
       debug(config, `${protocol} response: status=${status}, contentType=${contentType}, responseMs=${elapsed()}${formatResponseMetadata(metadata)}`);
     },
+    onResponsesSseTrace: (trace) => {
+      responsesSseTrace = trace;
+    },
     onStreamEnd: (_responseProtocol, event) => {
       terminalEvent = event;
     },
@@ -263,6 +270,7 @@ export function formatLogError(error: unknown): string {
   if (error instanceof RelayStreamError) {
     const details = [
       `protocol=${error.protocol}`,
+      error.reason ? `reason=${error.reason}` : undefined,
       error.upstreamType ? `upstreamType=${error.upstreamType}` : undefined,
       error.upstreamCode ? `upstreamCode=${error.upstreamCode}` : undefined,
       error.requestId ? `requestId=${error.requestId}` : undefined,

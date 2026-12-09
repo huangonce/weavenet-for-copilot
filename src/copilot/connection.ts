@@ -182,6 +182,15 @@ function relayStreamDisplayMessage(error: RelayStreamError): string {
   if (error.rateLimited || isRateLimited(error.upstreamCode, error.upstreamType, error.message)) {
     return zh ? '请求受到速率或额度限制。请稍后重试或检查账户额度。' : 'The request was rate- or quota-limited. Please try again later or check the account quota.';
   }
+  if (error.reason === 'empty-response') {
+    return t('The Relay completed the response without any text, reasoning, or tool calls.');
+  }
+  if (error.reason === 'missing-terminal-empty-response') {
+    return t('The Relay response stream ended without any output or completion event.');
+  }
+  if (error.reason === 'missing-terminal-event') {
+    return t('The Relay response stream ended before the completion event arrived.');
+  }
   return zh
     ? '模型响应流意外中断。请重试；如果问题持续，请检查服务状态。'
     : 'The model response stream ended unexpectedly. Please try again; if the problem persists, check the service status.';

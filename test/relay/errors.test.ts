@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as vscode from 'vscode';
-import { createRelayRequestError, createRelayResponseParseError, createRelayStreamError } from '../../src/relay/errors';
+import { createIncompleteStreamError, createRelayRequestError, createRelayResponseParseError, createRelayStreamError } from '../../src/relay/errors';
+import { formatLogError } from '../../src/copilot/requestDiagnostics';
 import {
   describeConnectionTestError,
   connectionErrorMessage,
@@ -65,6 +66,16 @@ describe('relay error mapping', () => {
     );
     expect(displayError.message).not.toContain('sensitive upstream stream failure');
     expect(displayError.cause).toBeUndefined();
+  });
+
+  it.each([
+    ['empty-response', 'without any text, reasoning, or tool calls'],
+    ['missing-terminal-event', 'before the completion event arrived'],
+    ['missing-terminal-empty-response', 'without any output or completion event'],
+  ] as const)('shows a safe failure reason for %s', (reason, displayHint) => {
+    const error = createIncompleteStreamError('Responses', reason);
+    expect(toLanguageModelError(error).message).toContain(displayHint);
+    expect(formatLogError(error)).toBe(`RelayStreamError(protocol=Responses, reason=${reason})`);
   });
 
   it.each([

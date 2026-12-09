@@ -70,6 +70,8 @@ Base URL 是 API 根路径，例如 `https://relay.example.com/v1`。远程 Rela
 
 `openai.encryptedReasoning` 可在 Responses 请求中启用加密推理状态回放；`replayReasoningContent` 在 Chat 中回传每轮 `reasoning_content`，在 Responses 中回放上游原始 reasoning 内容。仅在对应 Relay 要求时启用。Responses 会保留上游返回的原始 `phase`，不会根据工具位置猜测；`assistantPhase: false` 可显式关闭发送阶段字段。Claude 的 Required 工具模式需有明确强制工具能力；manual 强制轮次关闭冲突的思考，adaptive 允许时保留思考。已有 manual 签名思考链中关闭思考会明确报错，避免发送不一致的续接。没有可用工具时也会明确报错。Responses 始终使用无状态 `store: false`，不发送 `previous_response_id`。`reasoningSummary` 默认省略，只有模型声明 thinking 且明确 reasoningSummary: true 才发送。
 
+Responses 默认把开头的系统指令合并成 `input` 的第一条 `developer` 消息，以便复用缓存前缀。对话开始后收到的系统指令放在顶层 `instructions`。只接受顶层指令的线路可针对模型设置 `openai.developerRole: false`。
+
 连接也支持 `includeModels`、`excludeModels` 正则过滤与非敏感的 `requestHeaders`。认证和协议保留头由扩展管理；额外请求头不能用于保存密钥。
 
 扩展将服务端返回的 token 用量归一化为 OpenAI 格式，通过稳定的 `LanguageModelDataPart`（MIME `usage`）报告给 VS Code；支持该通道的 Agent Host 可据此更新上下文用量。Chat、Responses 和 Claude 的累计用量按请求只报告一次，不累加重复事件；Claude 输入总量包含已明确返回的缓存读取和写入，未知字段不伪造为零。回放助手历史时忽略 usage 数据，不将统计信息发送给模型。没有服务端用量或宿主不支持该通道时，不保证界面能显示已用量；本地 token 估算不冒充服务端统计。VS Code 1.144/1.145 的 Agent Host BYOK 桥接只消费输入、输出和推理计数，并将 SDK Responses 的缓存命中写为零。已核对的 1.149.0 会读取 `prompt_tokens_details.cached_tokens` 并写入 Responses 的 `input_tokens_details.cached_tokens`；上游没有返回缓存命中时仍显示零，扩展不伪造该值，也不会篡改总输入量。

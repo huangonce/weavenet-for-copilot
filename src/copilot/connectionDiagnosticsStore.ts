@@ -31,7 +31,7 @@ const PROBE_IDS: readonly ConnectionProbeId[] = [
   'claude.streaming',
 ];
 const VERDICTS: readonly ConnectionProbeVerdict[] = ['supported', 'unsupported', 'indeterminate', 'skipped'];
-const SKIP_REASONS: readonly ConnectionProbeSkipReason[] = ['modelsUnavailable', 'noOpenAIModel', 'noClaudeModel'];
+const SKIP_REASONS: readonly ConnectionProbeSkipReason[] = ['modelsUnavailable', 'noOpenAIModel', 'noClaudeModel', 'outputLimitDisabled'];
 
 export interface ConnectionFingerprintOptions {
   readonly anthropicVersion?: string;

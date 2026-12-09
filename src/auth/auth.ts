@@ -65,14 +65,16 @@ export class AuthManager {
     await this.deleteSecretKeys([profileSecretKey(profile.id), legacyProfileSecretKey(profile.name)]);
   }
 
-  async clearAllRelayApiKeys(profiles: readonly AuthProfile[]): Promise<void> {
+  async clearAllRelayApiKeys(profiles: readonly AuthProfile[], includeGlobalLegacyKeys = true): Promise<void> {
     await this.deleteSecretKeys([
       ...profiles.flatMap((profile) => [profileSecretKey(profile.id), legacyProfileSecretKey(profile.name)]),
-      RELAY_API_KEY_SECRET,
-      OPENAI_API_KEY_SECRET,
-      LEGACY_API_KEY_SECRET,
-      CHATGPT_API_KEY_SECRET,
-      CLAUDE_API_KEY_SECRET,
+      ...(includeGlobalLegacyKeys ? [
+        RELAY_API_KEY_SECRET,
+        OPENAI_API_KEY_SECRET,
+        LEGACY_API_KEY_SECRET,
+        CHATGPT_API_KEY_SECRET,
+        CLAUDE_API_KEY_SECRET,
+      ] : []),
     ]);
   }
 

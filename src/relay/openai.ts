@@ -221,6 +221,7 @@ export async function processOpenAIFullResponse(
   idleTimeoutMs = 60_000,
   token?: CancellationToken,
   maxBodyBytes = MAX_COMPLETE_RESPONSE_BYTES,
+  allowProbeLengthTermination = false,
 ): Promise<void> {
   const body = await readResponseText(response, idleTimeoutMs, token, maxBodyBytes);
   let payload: OpenAIFullResponse;
@@ -243,6 +244,8 @@ export async function processOpenAIFullResponse(
   validateToolCalls(completedToolCalls);
   const toolCalls = completedToolCalls.length;
   if (choice?.finish_reason) callbacks.onOpenAIFinishReason?.(choice.finish_reason);
+  if (allowProbeLengthTermination && choice?.finish_reason === 'length' && message && typeof message === 'object'
+    && !Array.isArray(message) && toolCalls === 0) return;
   validateOpenAIFinishReason(choice?.finish_reason ?? undefined, toolCalls);
   for (const toolCall of completedToolCalls) callbacks.onToolCall(toolCall);
   parts += toolCalls;
@@ -341,7 +344,12 @@ function emitValidatedToolCalls(toolCalls: readonly ToolCall[], callbacks: Strea
 }
 
 function validateToolCalls(toolCalls: readonly ToolCall[]): void {
-  for (const toolCall of toolCalls) validateToolCall(toolCall);
+  const ids = new Set<string>();
+  for (const toolCall of toolCalls) {
+    validateToolCall(toolCall);
+    if (ids.has(toolCall.id)) throw createRelayStreamError('OpenAI', 'received duplicate tool call IDs');
+    ids.add(toolCall.id);
+  }
 }
 
 function validateToolCall(toolCall: ToolCall): void {

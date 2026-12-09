@@ -19,6 +19,7 @@ import {
 import { errorMessage, queueConnectionMutation, runConnectionMutation, saveProfiles } from '../src/config/connectionMutations';
 import { createStatusBarItem, renderStatus } from '../src/ui/statusBarPresenter';
 import type { ConnectionProfile } from '../src/config/config';
+import { getProfileConfiguration } from '../src/config/config';
 import type { WeaveNetChatProvider } from '../src/copilot/provider';
 import { ConnectionTestError } from '../src/copilot/connection';
 import type { ConnectionStatus } from '../src/copilot/connectionRuntimeManager';
@@ -313,6 +314,52 @@ describe('connection mutation queue', () => {
     expect(info).not.toHaveBeenCalled();
   });
 
+  it.each(['add', 'copy', 'edit', 'delete'] as const)('preserves unrelated raw profile records during %s', async operation => {
+    const unsupported = { ...PERSONAL_PROFILE, id: WORK_ID, apiType: 'future-api', options: { policy: 1 } };
+    const original = { ...WORK_PROFILE, extra: { preference: true }, models: [{ id: 'future', apiType: 'unknown' }] };
+    const config = configurationFixture([unsupported, original] as unknown as ConnectionProfile[]);
+    const provider = providerFixture();
+    pickProfile(WORK_PROFILE);
+    const input = vi.spyOn(vscode.window, 'showInputBox');
+    if (operation === 'add') {
+      input.mockResolvedValueOnce('New').mockResolvedValueOnce('https://new.example.test/v1');
+      await addConnection(provider);
+    } else if (operation === 'copy') {
+      input.mockResolvedValueOnce('Copy');
+      await copyConnection(provider);
+      expect(config.profiles[2]).toMatchObject({ name: 'Copy', models: [] });
+    } else if (operation === 'edit') {
+      pickProfile(getProfileConfiguration().profiles[0]);
+      input.mockResolvedValueOnce('Renamed').mockResolvedValueOnce(WORK_PROFILE.baseUrl)
+        .mockResolvedValueOnce('{}').mockResolvedValueOnce('[]');
+      await editConnection(provider);
+      expect(config.profiles[1]).toEqual({ ...original, name: 'Renamed' });
+    } else {
+      vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue('Delete Connection and API Key' as never);
+      await deleteConnection(provider);
+    }
+    expect(config.profiles[0]).toEqual(unsupported);
+    if (operation === 'add' || operation === 'copy') {
+      expect(config.profiles).toHaveLength(3);
+      expect(config.profiles[1]).toEqual(original);
+    }
+    if (operation === 'delete') expect(config.profiles).toHaveLength(1);
+  });
+
+  it('clears only the profiles shown in the confirmation and keeps later credentials and diagnostics', async () => {
+    const config = configurationFixture([WORK_PROFILE]);
+    const provider = providerFixture();
+    vi.spyOn(vscode.window, 'showWarningMessage').mockImplementationOnce(async () => {
+      await saveProfiles([WORK_PROFILE, PERSONAL_PROFILE]);
+      return 'Clear All Connections' as never;
+    });
+    await clearAllConnections(provider);
+    expect(config.profiles).toEqual([PERSONAL_PROFILE]);
+    expect(provider.clearAllRelayKeys).toHaveBeenCalledExactlyOnceWith([WORK_PROFILE], false);
+    expect(provider.clearConnectionDiagnostics).toHaveBeenCalledExactlyOnceWith(WORK_PROFILE);
+    expect(provider.clearAllConnectionDiagnostics).not.toHaveBeenCalled();
+  });
+
   it('deletes a connection and always deletes its UUID-scoped key', async () => {
     const config = configurationFixture([WORK_PROFILE, PERSONAL_PROFILE]);
     const provider = providerFixture();
@@ -325,6 +372,18 @@ describe('connection mutation queue', () => {
     expect(provider.clearRelayKeyForProfile).toHaveBeenCalledWith(WORK_PROFILE);
     expect(provider.clearConnectionDiagnostics).toHaveBeenCalledWith(WORK_PROFILE);
     expect(provider.refreshModels).toHaveBeenCalledOnce();
+  });
+
+  it('preserves a concurrent addition while rolling back a failed key deletion', async () => {
+    const config = configurationFixture([WORK_PROFILE]);
+    const provider = providerFixture({ clearRelayKeyForProfile: vi.fn(async () => {
+      await saveProfiles([PERSONAL_PROFILE]);
+      throw new Error('secret delete failed');
+    }) });
+    pickProfile(WORK_PROFILE);
+    vi.spyOn(vscode.window, 'showWarningMessage').mockResolvedValue('Delete Connection and API Key' as never);
+    await deleteConnection(provider);
+    expect(config.profiles).toEqual([WORK_PROFILE, PERSONAL_PROFILE]);
   });
 
   it('rolls deletion back if key deletion fails but does not roll back for diagnostic cleanup failures', async () => {

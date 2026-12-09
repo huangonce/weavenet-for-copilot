@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ResponsesReplayCollector } from './responsesReplay';
+import { ResponsesStreamOutput } from './responsesStreamOutput';
+import { ResponsesSseTraceCollector } from './responsesSseTrace';
 import { MAX_PROTOCOL_REPLAY_ITEMS } from './replayState';
 import { stableJsonValue } from '../json';
 import type { CancellationToken } from 'vscode';
@@ -16,6 +18,7 @@ import {
 import type {
   OpenAIUsage,
   ResponsesFullResponse,
+  ResponsesOutputItem,
   ResponsesOutputItemFunctionCall,
   ResponsesRequest,
   ResponsesStreamEvent,
@@ -43,7 +46,7 @@ interface ResponsesFunctionState {
 interface ResponsesStreamState {
   parts: number;
   started: boolean;
-  replay?: ResponsesReplayCollector;
+  output?: ResponsesStreamOutput;
   functions?: Map<number, ResponsesFunctionState>;
   /** Which terminal event closed the stream: normal completion or truncation. */
   termination?: 'completed' | 'incomplete';
@@ -98,10 +101,10 @@ export async function streamOpenAIResponses(
 
   const outcome = await processResponsesStream(response, callbacks, options.streamIdleTimeoutMs, token);
   if (outcome.terminal) {
+    callbacks.onStreamEnd?.('Responses', outcome.termination ?? 'completed');
     if (outcome.parts === 0) {
       throw createIncompleteStreamError('Responses', 'empty-response');
     }
-    callbacks.onStreamEnd?.('Responses', outcome.termination ?? 'completed');
     return;
   }
   throw createIncompleteStreamError(
@@ -119,11 +122,16 @@ export async function processResponsesStream(
 ): Promise<{ parts: number; started: boolean; terminal: boolean; termination?: 'completed' | 'incomplete' }> {
   const pendingFunctionCalls = new Map<number, ToolCall>();
   const state: ResponsesStreamState = { parts: 0, started: false };
-  const terminal = await readSseStream(response, {
-    protocol: 'Responses', idleTimeoutMs, token, maxEventBytes,
-    onEventData: (data) => processResponsesSseData(data, pendingFunctionCalls, callbacks, state),
-  });
-  return { parts: state.parts, started: state.started, termination: state.termination, terminal };
+  const trace = callbacks.onResponsesSseTrace ? new ResponsesSseTraceCollector() : undefined;
+  try {
+    const terminal = await readSseStream(response, {
+      protocol: 'Responses', idleTimeoutMs, token, maxEventBytes, includeEventType: Boolean(trace),
+      onEventData: (data, eventType) => processResponsesSseData(data, pendingFunctionCalls, callbacks, state, trace, eventType),
+    });
+    return { parts: state.parts, started: state.started, termination: state.termination, terminal };
+  } finally {
+    if (trace) callbacks.onResponsesSseTrace?.(trace.snapshot());
+  }
 }
 
 export function processResponsesSseLine(
@@ -143,38 +151,30 @@ function processResponsesSseData(
   pendingFunctionCalls: Map<number, ToolCall>,
   callbacks: StreamCallbacks,
   state: ResponsesStreamState,
+  trace?: ResponsesSseTraceCollector,
+  eventType?: string,
 ): boolean {
-  if (!data) return false;
-  const event = parseResponsesEvent(data);
-  if (callbacks.onResponsesOutputItems) {
-    state.replay ??= new ResponsesReplayCollector();
-    state.replay.consume(event);
+  if (!data) {
+    trace?.record(eventType, undefined, 'empty-data');
+    return false;
   }
+  let event: ResponsesStreamEvent;
+  try {
+    event = parseResponsesEvent(data);
+  } catch (error) {
+    trace?.record(eventType, undefined, data.trim() === '[DONE]' ? '[DONE]' : 'malformed-json');
+    throw error;
+  }
+  trace?.record(eventType, event);
+  const output = state.output ??= new ResponsesStreamOutput(callbacks);
+  output.consume(event);
+  state.parts = output.parts;
   switch (event.type) {
     case 'response.created':
     case 'response.in_progress':
       if (!state.started) {
         state.started = true;
         callbacks.onProcessingStarted?.('Responses');
-      }
-      return false;
-    case 'response.output_text.delta':
-      if (event.delta) {
-        callbacks.onContent(event.delta);
-        state.parts++;
-      }
-      return false;
-    case 'response.refusal.delta':
-      if (event.delta) {
-        callbacks.onRefusal?.(event.delta);
-        state.parts++;
-      }
-      return false;
-    case 'response.reasoning_text.delta':
-    case 'response.reasoning_summary_text.delta':
-      if (event.delta) {
-        callbacks.onReasoning(event.delta);
-        state.parts++;
       }
       return false;
     case 'response.output_item.added': {
@@ -228,7 +228,7 @@ function processResponsesSseData(
       return false;
     }
     case 'response.completed':
-    case 'response.incomplete':
+    case 'response.incomplete': {
       // `response.incomplete` is a legitimate terminal event (e.g. the model
       // hit max_output_tokens). The partially generated output is still valid,
       // so it is reported as a terminal event rather than an error; the
@@ -248,12 +248,15 @@ function processResponsesSseData(
         const usage = toOpenAIUsage(event.response.usage);
         if (usage) callbacks.onOpenAIUsage?.(usage);
       }
-      if (state.replay) callbacks.onResponsesOutputItems?.(state.replay.finish(event.response?.output));
+      const outputItems = output.finish(event.response?.output);
+      state.parts = output.parts;
+      callbacks.onResponsesOutputItems?.(outputItems);
       state.termination = event.type === 'response.incomplete' ? 'incomplete' : 'completed';
       // Even item/argument "done" events can contain truncated JSON when the
       // response ends incomplete. Only a completed response releases calls.
       if (state.termination === 'completed') state.parts += flushFunctionCalls(pendingFunctionCalls, callbacks);
       return true;
+    }
     case 'response.failed':
       throw createRelayStreamError('Responses', event.response?.error ?? 'response failed');
     case 'error':
@@ -261,6 +264,21 @@ function processResponsesSseData(
     default:
       return false;
   }
+}
+
+function emitResponseMessage(item: ResponsesOutputItem, callbacks: StreamCallbacks): number {
+  if (item.type !== 'message') return 0;
+  let parts = 0;
+  for (const part of item.content ?? []) {
+    if (part.type === 'output_text' && part.text) {
+      callbacks.onContent(part.text);
+      parts++;
+    } else if (part.type === 'refusal' && part.refusal) {
+      callbacks.onRefusal?.(part.refusal);
+      parts++;
+    }
+  }
+  return parts;
 }
 
 export async function processResponsesFullResponse(
@@ -278,9 +296,15 @@ export async function processResponsesFullResponse(
   } catch {
     throw createRelayStreamError('Responses', 'received malformed JSON from the relay');
   }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw createRelayStreamError('Responses', 'invalid response envelope');
   if (payload.error) throw createRelayStreamError('Responses', payload.error);
   if (payload.status === 'failed') throw createRelayStreamError('Responses', 'response failed');
   if (payload.status === 'cancelled' || payload.status === 'in_progress') throw createIncompleteStreamError('Responses', 'missing-terminal-event');
+  if (allowEmptyOutput && (!Array.isArray(payload.output) || payload.output.some(item => !item || typeof item.type !== 'string')
+    || (payload.status !== undefined && payload.status !== 'completed' && payload.status !== 'incomplete')
+    || (payload.object !== undefined && payload.object !== 'response'))) {
+    throw createRelayStreamError('Responses', 'invalid response envelope');
+  }
   if (payload.usage) {
     const usage = toOpenAIUsage(payload.usage);
     if (usage) callbacks.onOpenAIUsage?.(usage);
@@ -288,15 +312,7 @@ export async function processResponsesFullResponse(
   let parts = 0;
   for (const item of payload.output ?? []) {
     if (item.type === 'message') {
-      for (const part of item.content ?? []) {
-        if (part.type === 'output_text' && part.text) {
-          callbacks.onContent(part.text);
-          parts++;
-        } else if (part.type === 'refusal' && part.refusal) {
-          callbacks.onRefusal?.(part.refusal);
-          parts++;
-        }
-      }
+      parts += emitResponseMessage(item, callbacks);
     } else if (item.type === 'function_call' && payload.status !== 'incomplete') {
       callbacks.onToolCall({
         id: item.call_id ?? item.id ?? 'call',
@@ -320,7 +336,7 @@ export async function processResponsesFullResponse(
   // Reasoning models burn the whole `max_output_tokens: 1` budget on thinking
   // and legitimately end `incomplete` with only reasoning items; capability
   // probes accept that, real chat responses still require visible output.
-  if (parts === 0 && !allowEmptyOutput) throw createIncompleteStreamError('Responses', 'empty-response');
+  if (parts === 0 && !(allowEmptyOutput && payload.status !== undefined)) throw createIncompleteStreamError('Responses', 'empty-response');
   // `status === 'incomplete'` (e.g. max_output_tokens truncation) is not an
   // error: the partial output above was still delivered to the caller. The
   // return value lets the caller distinguish truncation in its terminal log.

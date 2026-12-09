@@ -7,6 +7,8 @@ import { MAX_PROTOCOL_REPLAY_BYTES, MAX_PROTOCOL_REPLAY_ITEMS, PROTOCOL_REPLAY_M
 import { isVisionReplayState, MAX_VISION_REPLAY_BYTES, VISION_REPLAY_METADATA_KEY } from '../relay/visionReplay';
 import type { VisionReplayState } from '../relay/visionReplay';
 import { tokenLimit } from '../relay/tokenLimits';
+import { isReasoningEffort } from '../relay/openaiCapabilities';
+import type { ReasoningEffort } from '../relay/types';
 
 const SYSTEM_ROLE = 3;
 // Long agent sessions need far more than 512 messages; the total text, tool JSON
@@ -104,6 +106,7 @@ export interface CanonicalChatResponseOptions {
   readonly toolMode: vscode.LanguageModelChatToolMode;
   readonly modelOptions?: Readonly<Record<string, unknown>>;
   readonly contextSize?: number;
+  readonly configuredReasoningEffort?: ReasoningEffort;
   readonly includeEncryptedThinking?: boolean;
 }
 
@@ -636,9 +639,10 @@ function jsonStringBytes(value: string): number {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
-function snapshotSelectedModelOptions(options: object): Pick<CanonicalChatResponseOptions, 'modelOptions' | 'contextSize'> {
+function snapshotSelectedModelOptions(options: object): Pick<CanonicalChatResponseOptions, 'modelOptions' | 'contextSize' | 'configuredReasoningEffort'> {
   const selected: Record<string, unknown> = {};
   let contextSize: number | undefined;
+  let configuredReasoningEffort: ReasoningEffort | undefined;
   for (const name of ['modelConfiguration', 'modelOptions'] as const) {
     const container = readHostProperty(options, name, 'The response options');
     if (container === undefined || container === null) continue;
@@ -647,8 +651,9 @@ function snapshotSelectedModelOptions(options: object): Pick<CanonicalChatRespon
     const effort = readHostProperty(container, 'reasoningEffort', subject);
     // Configuration includes schema defaults, not just user choices. Explicit
     // per-request LM options win; Agent Host supplies effort via configuration.
-    if (typeof effort === 'string' && ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
+    if (isReasoningEffort(effort)) {
       selected.reasoningEffort = effort;
+      if (name === 'modelConfiguration') configuredReasoningEffort = effort;
     }
     if (name === 'modelConfiguration') {
       contextSize = tokenLimit(readHostProperty(container, 'contextSize', subject));
@@ -663,6 +668,7 @@ function snapshotSelectedModelOptions(options: object): Pick<CanonicalChatRespon
   }
   return {
     ...(contextSize === undefined ? {} : { contextSize }),
+    ...(configuredReasoningEffort && configuredReasoningEffort !== selected.reasoningEffort ? { configuredReasoningEffort } : {}),
     ...(Object.keys(selected).length ? { modelOptions: Object.freeze(selected) } : {}),
   };
 }

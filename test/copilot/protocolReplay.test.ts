@@ -250,6 +250,42 @@ describe('DeepSeek Chat reasoning history', () => {
 });
 
 describe('Responses phase and message boundaries', () => {
+  it.each(['json', 'stream'])('rejects duplicate Chat tool IDs before the first host callback (%s)', async mode => {
+    const call = { id: 'duplicate', type: 'function', function: { name: 'ping', arguments: '{}' } };
+    const response = mode === 'json' ? json({ choices: [{ message: { tool_calls: [call, call] }, finish_reason: 'tool_calls' }] })
+      : sse([{ choices: [{ delta: { tool_calls: [{ ...call, index: 0 }, { ...call, index: 1 }] }, finish_reason: 'tool_calls' }] }, '[DONE]']);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(response);
+    const current = context('chat-completions');
+    await expect(provideOpenAIResponse(current)).rejects.toThrow();
+    expect(current.parts.some(part => part instanceof vscode.LanguageModelToolCallPart)).toBe(false);
+  });
+
+  it.each(['item.done', 'terminal-only'])('preserves commentary preceding a streamed final answer (%s)', async mode => {
+    const first = { type: 'message', id: 'm1', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'First. ' }] };
+    const last = { type: 'message', id: 'm2', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'Second.' }] };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([
+      ...(mode === 'item.done' ? [{ type: 'response.output_item.done', output_index: 0, item: first }] : []),
+      { type: 'response.output_text.delta', output_index: 1, content_index: 0, item_id: 'm2', delta: 'Second.' },
+      { type: 'response.completed', response: { status: 'completed', output: [first, last] } },
+    ]));
+    const current = context('responses');
+    await provideResponsesResponse(current);
+    expect(current.parts.filter(part => part instanceof vscode.LanguageModelTextPart).map(part => part.value).join('')).toBe('First. Second.');
+    expect(state(current.parts).responses).toEqual([first, last]);
+  });
+
+  it.each([false, true])('delivers the terminal reasoning summary once (with preceding delta=%s)', async withDelta => {
+    const item = { type: 'reasoning', id: 'rs', summary: [{ type: 'summary_text', text: 'Visible summary' }] };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([
+      ...(withDelta ? [{ type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index: 0, delta: 'Visible ' }] : []),
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ]));
+    const current = context('responses');
+    await provideResponsesResponse(current);
+    expect(current.parts.filter(part => part instanceof LanguageModelThinkingPart).map(part => part.value).flat().join('')).toBe('Visible summary');
+    expect(state(current.parts).responses).toEqual([item]);
+  });
+
   const output = [
     { id: 'm1', type: 'message', role: 'assistant', phase: 'commentary', status: 'completed', content: [{ type: 'output_text', text: 'first' }] },
     { id: 'm2', type: 'message', role: 'assistant', phase: 'commentary', status: 'completed', content: [{ type: 'output_text', text: ' second' }] },
@@ -278,6 +314,108 @@ describe('Responses phase and message boundaries', () => {
     const snapshot = snapshotChatRequest([assistant(text('no phase'))] as never);
     expect(convertResponsesInput(snapshot, false, false, true).input[0]).not.toHaveProperty('phase');
   });
+
+  it('publishes text from a terminal snapshot once and retains it for replay', async () => {
+    const answer = { id: 'm', type: 'message', role: 'assistant', phase: 'final_answer',
+      content: [{ type: 'output_text', text: 'answer' }] };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([
+      { type: 'response.completed', response: { status: 'completed', output: [answer] } },
+    ]));
+    const current = context('responses');
+    await provideResponsesResponse(current);
+    expect(current.parts.filter(part => part instanceof vscode.LanguageModelTextPart)).toEqual([text('answer')]);
+    expect(state(current.parts)).toMatchObject({ displayText: 'answer', responses: [answer] });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('publishes a completed message when the terminal event omits the output', async () => {
+    const answer = { id: 'm', type: 'message', role: 'assistant', phase: 'final_answer',
+      content: [{ type: 'output_text', text: 'answer' }] };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([
+      { type: 'response.output_item.done', output_index: 0, item: answer },
+      { type: 'response.completed', response: { status: 'completed', output: [] } },
+    ]));
+    const current = context('responses');
+    await provideResponsesResponse(current);
+    expect(current.parts.filter(part => part instanceof vscode.LanguageModelTextPart)).toEqual([text('answer')]);
+    expect(state(current.parts)).toMatchObject({ displayText: 'answer', responses: [answer] });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { type: 'response.output_text.done', text: 'answer' },
+    { type: 'response.content_part.done', part: { type: 'output_text', text: 'answer' } },
+  ])('recovers text from $type when the response snapshots contain empty text', async (doneEvent) => {
+    const reasoning = { type: 'reasoning', id: 'rs', summary: [] };
+    const message = { id: 'm', type: 'message', role: 'assistant', phase: 'final_answer',
+      content: [{ type: 'output_text', text: '' }] };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([
+      { type: 'response.output_item.added', output_index: 0, item: reasoning },
+      { type: 'response.output_item.done', output_index: 0, item: reasoning },
+      { type: 'response.output_item.added', output_index: 1, item: message },
+      { ...doneEvent, output_index: 1, item_id: 'm', content_index: 0 },
+      { type: 'response.output_item.done', output_index: 1, item: message },
+      { type: 'response.completed', response: { output: [reasoning, message] } },
+    ]));
+    const current = context('responses');
+    await provideResponsesResponse(current);
+    expect(current.parts.filter(part => part instanceof vscode.LanguageModelTextPart)).toEqual([text('answer')]);
+    expect(state(current.parts)).toMatchObject({ displayText: 'answer', responses: [
+      reasoning, { ...message, content: [{ type: 'output_text', text: 'answer' }] },
+    ] });
+  });
+
+  it('uses the final nonempty text exactly once after deltas and finalized part events', async () => {
+    const message = { id: 'm', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'an' },
+      { type: 'response.output_text.done', output_index: 0, content_index: 0, text: 'ans' },
+      { type: 'response.completed', response: { output: [message] } },
+    ]));
+    const current = context('responses');
+    await provideResponsesResponse(current);
+    expect(current.parts.filter(part => part instanceof vscode.LanguageModelTextPart).map(part => part.value).join('')).toBe('answer');
+    expect(state(current.parts).responses).toEqual([message]);
+  });
+
+  it.each([true, false])('logs only ordered event types and raw completed output counts with debug=%s', async (debug) => {
+    const privateType = 'sk-example-private-value';
+    const reasoning = { type: 'reasoning', id: 'rs_1', encrypted_content: 'private-reasoning-state' };
+    const frames = [
+      'event: response.created\r\ndata: {"type":"response.created"}\r\n\r\n',
+      `data: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: reasoning })}\n\n`,
+      `data: ${JSON.stringify({ type: 'response.output_item.added', output_index: 1, item: { ...reasoning, id: 'rs_2' } })}\n\n`,
+      `event: ${privateType}\ndata: ${JSON.stringify({ type: privateType, delta: 'private-response-text' })}\n\n`,
+      `data: ${JSON.stringify({ type: 'response.completed', response: { output: [
+        reasoning, { ...reasoning, id: 'rs_2' }, { type: 'function_call_output', output: 'private-tool-output' },
+        { type: privateType },
+      ] } })}\n\n`,
+    ];
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(frames.join(''), {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    const current = context('responses');
+    current.config.debug = debug;
+
+    await expect(provideResponsesResponse(current)).rejects.toThrow('without any text, reasoning, or tool calls');
+    const log = current.debug.mock.calls.map(([, message]) => String(message)).find(message => message.includes('request failed:')) ?? '';
+    const trace = / sseTrace=(\{.*\}) error=RelayStreamError/u.exec(log)?.[1];
+    if (!debug) {
+      expect(trace).toBeUndefined();
+      return;
+    }
+    expect(JSON.parse(trace ?? 'null')).toEqual({
+      events: [
+        { type: 'response.created', sseEvent: 'response.created', count: 1 },
+        { type: 'response.output_item.added', count: 2 },
+        { type: 'unknown', sseEvent: 'unknown', count: 1 },
+        { type: 'response.completed', count: 1 },
+      ],
+      completedOutput: { reasoning: 2, function_call_output: 1, unknown: 1 },
+    });
+    expect(log).not.toMatch(/private-value|private-reasoning-state|private-response-text|private-tool-output/u);
+  });
+
   it('retains reasoning delta through empty done and terminal reasoning items', () => {
     const collector = new ResponsesReplayCollector();
     collector.consume({ type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs', summary: [] } });

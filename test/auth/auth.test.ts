@@ -40,6 +40,18 @@ function legacyProfileKey(name: string): string {
 }
 
 describe('Relay API key storage', () => {
+  it('limits partial bulk deletion to confirmed profile keys', async () => {
+    const secrets = new InMemorySecrets();
+    const auth = new AuthManager(secrets as never);
+    await auth.storeApiKey(work, 'one');
+    await auth.storeApiKey(personal, 'two');
+    await secrets.store(OPENAI_API_KEY_SECRET, 'legacy');
+    await auth.clearAllRelayApiKeys([work], false);
+    expect(await auth.getApiKey(work)).toBeUndefined();
+    expect(await auth.getApiKey(personal)).toBe('two');
+    expect(await secrets.get(OPENAI_API_KEY_SECRET)).toBe('legacy');
+  });
+
   it('creates one installation-local catalog artifact pepper in SecretStorage', async () => {
     const secrets = new InMemorySecrets();
     const first = new AuthManager(secrets as never);

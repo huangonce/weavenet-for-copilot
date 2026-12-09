@@ -169,9 +169,9 @@ function convertFunctionTool(tool: vscode.LanguageModelChatTool, enableStrict: b
 
 /**
  * Converts VS Code chat messages to OpenAI Responses API input items.
- * System messages are hoisted into the top-level `instructions` field, which
- * the spec describes as the system/developer message slot. Assistant tool
- * calls are preserved as top-level `function_call` items (not nested content
+ * System messages normally use top-level `instructions`. Models that support
+ * caching the initial instruction block can put it in a leading developer
+ * message. Assistant tool calls are preserved as top-level `function_call` items (not nested content
  * parts) so the following `function_call_output` items keep a matching
  * call_id; dropping them would leave the call_id dangling and can make strict
  * relays reject the history with a 400. Assistant message text uses
@@ -189,18 +189,22 @@ export function convertResponsesInput(
   includeAssistantPhase = false,
   encryptedReasoning = false,
   protocolIdentity?: string,
+  { leadingInstructionsAsDeveloper = false }: { leadingInstructionsAsDeveloper?: boolean } = {},
 ): { input: ResponsesInputItem[]; instructions?: string } {
   const messages = request.messages;
   const result: ResponsesInputItem[] = [];
   const instructionParts: string[] = [];
+  const developerPrefixParts: string[] = [];
+  let inPreamble = leadingInstructionsAsDeveloper;
 
   for (const message of messages) {
     const role = mapRole(message.role);
     assertRolePartCompatibility(message.role, message.content, 'OpenAI Responses');
     if (role === 'system') {
+      const parts = inPreamble ? developerPrefixParts : instructionParts;
       for (const part of message.content) {
         if (part.kind === 'text') {
-          instructionParts.push(part.value);
+          parts.push(part.value);
         } else if (isCanonicalImagePart(part)) {
           if (!supportsImageInput) throw unsupportedImageCapabilityError('OpenAI Responses');
           throw unsupportedImageRoleError('OpenAI Responses', role);
@@ -208,6 +212,7 @@ export function convertResponsesInput(
       }
       continue;
     }
+    inPreamble = false;
     const replay = matchingReplayStates(message, 'responses', protocolIdentity);
     if (replay.length) {
       for (const state of replay) for (const item of state.responses ?? []) {
@@ -332,6 +337,10 @@ export function convertResponsesInput(
     result.push(...toolResults);
   }
 
+  const developerPrefix = developerPrefixParts.join('\n\n');
+  if (developerPrefix) {
+    result.unshift({ type: 'message', role: 'developer', content: developerPrefix });
+  }
   return {
     input: result,
     ...(instructionParts.length > 0 ? { instructions: instructionParts.join('\n\n') } : {}),
