@@ -405,6 +405,30 @@ apiType: 'chat-completions' as const },
     expect(enrichModelsWithOpenRouter([model])[0].contextWindow).toBe(300);
   });
 
+  it('reuses a catalog index across connections and tracks replacements, edits, reordering and corruption', () => {
+    const data = [
+      { id: 'one', fullId: 'vendor/one', contextWindow: 100, vision: true },
+      { id: 'two', fullId: 'vendor/two', contextWindow: 200, vision: false },
+    ];
+    initMetadataCache(contextWith({ [OPENROUTER_CACHE_KEY]: { data, fetchedAt: Date.now() } }) as unknown as vscode.ExtensionContext);
+    const models = ['one', 'vendor/one', 'two', 'other/one'].map(id => routedModel(id));
+    const windows = () => enrichModelsWithOpenRouter(models).map(model => model.contextWindow);
+    expect(windows()).toEqual([100, 100, 200, undefined]);
+    data[0] = { ...data[0], contextWindow: 300, vision: false };
+    expect(enrichModelsWithOpenRouter([routedModel('one')])[0]).toMatchObject({ contextWindow: 300, imageInput: false });
+    data.reverse();
+    expect(windows()).toEqual([300, 300, 200, undefined]);
+    data[0].id = 'one';
+    data[0].fullId = 'other/one';
+    expect(windows()).toEqual([undefined, 300, undefined, 200]);
+    data[1].contextWindow = 0;
+    expect(enrichModelsWithOpenRouter(models)).toBe(models);
+    data[1].contextWindow = 400;
+    expect(windows()).toEqual([undefined, 400, undefined, 200]);
+    data.length++;
+    expect(enrichModelsWithOpenRouter(models)).toBe(models);
+  });
+
   it('uses validators for TTL refreshes but bypasses them for forced refreshes', async () => {
     const context = contextWith({
       catalog: { data: ['old'], etag: 'etag-1', lastModified: 'yesterday', fetchedAt: 0 },

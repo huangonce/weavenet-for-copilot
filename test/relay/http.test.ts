@@ -3,7 +3,7 @@ import type * as vscode from 'vscode';
 import { RelayResponseParseError } from '../../src/relay/errors';
 import { describeConnectionTestError } from '../../src/copilot/connection';
 import { formatLogError } from '../../src/copilot/requestDiagnostics';
-import { fetchJsonWithRetry, fetchJsonWithRetryMetadata, fetchWithResponseTimeout, readResponseText, readSseStream, readWithIdleTimeout, throwIfNotOk } from '../../src/relay/http';
+import { fetchJsonWithRetry, fetchJsonWithRetryMetadata, fetchWithResponseTimeout, readRelayErrorResponse, readResponseText, readSseStream, readWithIdleTimeout, throwIfNotOk } from '../../src/relay/http';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -29,6 +29,29 @@ function controlledCancellationToken(): { token: vscode.CancellationToken; cance
 }
 
 describe('shared SSE reader', () => {
+  it('rejects malformed UTF-8 before an SSE tool payload can be dispatched', async () => {
+    const onEventData = vi.fn(() => false);
+    const body = Buffer.concat([Buffer.from('data: {"name":"read'), Buffer.of(0xff), Buffer.from('"}\n\n')]);
+    await expect(readSseStream(new Response(body), {
+      protocol: 'OpenAI', idleTimeoutMs: 1_000, onEventData,
+    })).rejects.toThrow(/utf-8/i);
+    expect(onEventData).not.toHaveBeenCalled();
+  });
+
+  it('rejects an incomplete UTF-8 sequence at the end of a full response', async () => {
+    const response = new Response(Uint8Array.of(0xf0, 0x9f));
+    await expect(readResponseText(response, 1_000)).rejects.toThrow(/utf-8/i);
+    expect(response.body?.locked).toBe(false);
+  });
+
+  it('limits a diagnostic excerpt at a byte boundary without losing the HTTP status', async () => {
+    const response = new Response('abc汉 ignored', { status: 403 });
+    const { body, error } = await readRelayErrorResponse(response, 1_000, undefined, 4);
+    expect(error.status).toBe(403);
+    expect(body).toBe('abc\uFFFD');
+    expect(response.body?.locked).toBe(false);
+  });
+
   function chunksResponse(value: string, bytewise = false): Response {
     const bytes = new TextEncoder().encode(value);
     return new Response(new ReadableStream<Uint8Array>({
@@ -154,6 +177,14 @@ describe('shared SSE reader', () => {
 });
 
 describe('relay HTTP safety', () => {
+  it('retains a 401 without retrying when its error excerpt is oversized or contains invalid UTF-8', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(Uint8Array.of(0xff, 0xff, 0xff), { status: 401 }));
+    await expect(fetchJsonWithRetry('https://example.test/models', {}, 100, undefined, 2))
+      .rejects.toMatchObject({ status: 401 });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('refuses redirects for authenticated Relay requests', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
 
@@ -329,27 +360,19 @@ describe('relay HTTP safety', () => {
   it('cancels a stream reader when the cancellation token fires', async () => {
     const cancellation = controlledCancellationToken();
     const cancel = vi.fn();
-    const reader = {
-      read: () => new Promise<never>(() => undefined),
-      cancel,
-    } as unknown as ReadableStreamDefaultReader<Uint8Array>;
+    const reader = new ReadableStream<Uint8Array>({ cancel }).getReader();
     const pending = readWithIdleTimeout(reader, 1_000, cancellation.token);
     cancellation.cancel();
     await expect(pending).rejects.toMatchObject({ name: 'CancellationError' });
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('releases a complete-response reader after a parsing callback throws', async () => {
-    const cancel = vi.fn().mockResolvedValue(undefined);
-    const reader = {
-      read: vi.fn().mockResolvedValue({ value: new TextEncoder().encode('body'), done: false }),
-      cancel,
-    } as unknown as ReadableStreamDefaultReader<Uint8Array>;
-    (reader.read as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('read failed'));
-    const response = { body: { getReader: () => reader } } as unknown as Response;
-
+  it('releases a complete-response reader after a read fails', async () => {
+    const response = new Response(new ReadableStream<Uint8Array>({
+      pull(controller) { controller.error(new Error('read failed')); },
+    }));
     await expect(readResponseText(response, 100)).rejects.toThrow('read failed');
-    expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
   });
 
   it('bounds error response bodies before creating a request error', async () => {
@@ -376,14 +399,13 @@ describe('relay HTTP safety', () => {
   });
 
   it('rejects and cancels a complete response body above its limit', async () => {
-    const cancel = vi.fn().mockResolvedValue(undefined);
-    const reader = {
-      read: vi.fn().mockResolvedValueOnce({ value: new TextEncoder().encode('too large'), done: false }),
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('too large')); },
       cancel,
-    } as unknown as ReadableStreamDefaultReader<Uint8Array>;
-    const response = { body: { getReader: () => reader } } as unknown as Response;
-
+    }));
     await expect(readResponseText(response, 100, undefined, 4)).rejects.toThrow('exceeds 4 bytes');
     expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
   });
 });

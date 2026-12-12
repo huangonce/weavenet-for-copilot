@@ -29,7 +29,7 @@ function toolBudgetHarness() {
         + Buffer.byteLength(call.function.name, 'utf8') + Buffer.byteLength(call.function.arguments, 'utf8'), 0);
       expect(state.pendingToolBytes).toBe(actual);
       for (const [index, call] of pending) {
-        expect(state.pendingArgumentEnds?.get(index)).toBe(call.function.arguments.charCodeAt(call.function.arguments.length - 1));
+        expect(state.pendingTools?.get(index)?.argumentEnd).toBe(call.function.arguments.charCodeAt(call.function.arguments.length - 1));
       }
     },
   };
@@ -116,7 +116,56 @@ describe('OpenAI response parsing', () => {
     harness.expectExactBytes();
     harness.finish();
     expect(harness.cb.onToolCall.mock.calls.map(([call]) => call.id)).toEqual(['real', 'call_1']);
+    expect(harness.state.pendingTools?.size).toBe(0);
   });
+
+  it('locks a late ID even when it matches the original placeholder', () => {
+    const harness = toolBudgetHarness();
+    harness.delta({ index: 0, function: { name: 'lookup', arguments: '{"q":' } });
+    harness.delta({ index: 0, id: 'call_0' });
+    expect(() => harness.delta({ index: 0, id: 'changed', function: { arguments: '1}' } })).toThrow('tool call identity');
+    expect(harness.pending.get(0)?.function.arguments).toBe('{"q":');
+    harness.expectExactBytes();
+    expect(harness.cb.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('checks collisions after placeholder resolution, late ID supplied=%s', async resolved => {
+    const cb = callbacks();
+    const calls = [
+      { index: 0, function: { name: 'read', arguments: '{}' } },
+      { index: 1, id: 'call_0', function: { name: 'search', arguments: '{}' } },
+    ];
+    const frames = [{ choices: [{ delta: { tool_calls: calls } }] },
+      { choices: [{ delta: { tool_calls: resolved ? [{ index: 0, id: 'real' }] : [] } }] }];
+    const body = frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const result = processOpenAIStream(new Response(body), cb, 1_000);
+    if (resolved) {
+      await expect(result).resolves.toMatchObject({ toolCalls: 2, responseParts: 2 });
+      expect(cb.onToolCall.mock.calls.map(([call]) => call.id)).toEqual(['real', 'call_0']);
+    } else {
+      await expect(result).rejects.toThrow('duplicate tool call IDs');
+      expect(cb.onToolCall).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['event: error\ndata: {}', 'data: {"error":""}'])('rejects a late relay error before delivering tools: %s', async error => {
+    const cb = callbacks();
+    const call = { index: 0, id: 'call', function: { name: 'lookup', arguments: '{}' } };
+    const frame = { choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] };
+    const response = new Response(`data: ${JSON.stringify(frame)}\n\n${error}\n\ndata: [DONE]\n\n`);
+    await expect(processOpenAIStream(response, cb, 1_000)).rejects.toMatchObject({ name: 'RelayStreamError' });
+    expect(cb.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it.each([{ type: 'custom' }, { function: { name: ['read'] } }, { function: 'invalid' }])(
+    'rejects malformed tool metadata before committing a pending fragment: %j', change => {
+      const harness = toolBudgetHarness();
+      harness.delta({ index: 0, function: { name: 'search', arguments: '{}' } });
+      expect(() => harness.delta({ index: 0, id: 'other', ...change })).toThrow('tool call');
+      expect(harness.pending.get(0)).toMatchObject({ id: 'call_0', function: { name: 'search', arguments: '{}' } });
+      harness.expectExactBytes();
+      expect(harness.cb.onToolCall).not.toHaveBeenCalled();
+    });
 
   it('uses the latest complete tool name and serializes object arguments', () => {
     const cb = callbacks();
@@ -219,14 +268,14 @@ describe('OpenAI response parsing', () => {
     harness.finish();
     expect(harness.pending.size).toBe(0);
     expect(harness.state.pendingToolBytes).toBe(0);
-    expect(harness.state.pendingArgumentEnds?.size).toBe(0);
+    expect(harness.state.pendingTools?.size).toBe(0);
 
     expect(() => harness.delta({ index: 0, id: 'new', function: { name: 'echo', arguments: '{}' } }))
       .toThrow('after the choice finished');
     expect(harness.cb.onToolCall.mock.calls.map(([call]) => call.id)).toEqual(['old']);
     expect(harness.pending.size).toBe(0);
     expect(harness.state.pendingToolBytes).toBe(0);
-    expect(harness.state.pendingArgumentEnds?.size).toBe(0);
+    expect(harness.state.pendingTools?.size).toBe(0);
   });
 
   it('accepts exactly 4 MiB across split surrogate deltas and rejects the next byte without changing pending state', () => {
@@ -259,7 +308,7 @@ describe('OpenAI response parsing', () => {
     harness.finish();
     expect(harness.cb.onToolCall).toHaveBeenCalledOnce();
     expect(harness.state.pendingToolBytes).toBe(0);
-    expect(harness.state.pendingArgumentEnds?.size).toBe(0);
+    expect(harness.state.pendingTools?.size).toBe(0);
   });
 
   it('keeps UTF-8 accounting bounded across a long append-only argument sequence', () => {
@@ -273,6 +322,20 @@ describe('OpenAI response parsing', () => {
     expect(harness.cb.onToolCall).toHaveBeenCalledWith(expect.objectContaining({
       function: { name: 'echo', arguments: JSON.stringify({ value: '字😀'.repeat(256) }) },
     }));
+  });
+
+  it('assembles a 1 MiB argument in 128-character fragments without changing any bytes', () => {
+    const harness = toolBudgetHarness();
+    const value = JSON.stringify({ content: 'x'.repeat(1024 * 1024) });
+    harness.delta({ index: 0, id: 'call', function: { name: 'write_file' } });
+    for (let offset = 0; offset < value.length; offset += 128) {
+      harness.delta({ index: 0, function: { arguments: value.slice(offset, offset + 128) } });
+    }
+    harness.expectExactBytes();
+    harness.finish();
+    expect(harness.cb.onToolCall).toHaveBeenCalledExactlyOnceWith({
+      id: 'call', type: 'function', function: { name: 'write_file', arguments: value },
+    });
   });
 
   it('does not silently accept repeated non-additive complete JSON snapshots', () => {
@@ -304,6 +367,16 @@ describe('OpenAI response parsing', () => {
     expect(cb.onContent).toHaveBeenCalledWith('complete');
     expect(cb.onReasoning).toHaveBeenCalledWith('reason');
   });
+
+  it.each([null, { type: 'custom' }, { function: null }, { function: { name: 'lookup', arguments: 12 } }])(
+    'rejects the whole non-stream batch for malformed tool data: %j', async invalid => {
+      const cb = callbacks();
+      const call = { id: 'one', type: 'function', function: { name: 'lookup', arguments: '{}' } };
+      const second = invalid === null ? null : { ...call, id: 'two', ...invalid };
+      const body = { choices: [{ message: { tool_calls: [call, second] }, finish_reason: 'tool_calls' }] };
+      await expect(processOpenAIFullResponse(new Response(JSON.stringify(body)), cb)).rejects.toMatchObject({ name: 'RelayStreamError' });
+      expect(cb.onToolCall).not.toHaveBeenCalled();
+    });
 
   it('reports refusal before rejecting a content-filtered response', async () => {
     const cb = callbacks();

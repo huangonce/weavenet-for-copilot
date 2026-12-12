@@ -21,7 +21,7 @@ export class CacheDashboard implements vscode.Disposable {
     const expanded = new Set<number>();
     const update = () => {
       if (!panel.visible) return;
-      const rows = this.stats.rows(this.range);
+      const rows = this.stats.rows(this.range, expanded);
       const routes = new Set(rows.map(row => row.route));
       for (const id of expanded) if (!routes.has(id)) expanded.delete(id);
       void panel.webview.postMessage({ html: renderCacheRows(rows, expanded), range: this.range });

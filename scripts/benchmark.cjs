@@ -96,7 +96,7 @@ function toolCase(name, content, fragmentUnits, batch = 1) {
     assert.equal(call.function.arguments, argumentsValue);
   }, 5, batch);
 }
-toolCase('tool-small', 'x'.repeat(256), 64, 100);
+toolCase('tool-small', 'x'.repeat(256), 64, 5_000);
 toolCase('tool-ascii-1MiB', 'x'.repeat(1024 * 1024), 128);
 toolCase('tool-cjk-1MiB', '汉'.repeat(Math.floor(1024 * 1024 / 3)), 128);
 
@@ -121,8 +121,11 @@ for (const turns of [32, 128, 256]) {
       version: 1, apiType: 'messages', identity: 'same', displayText: 'reply', claude: blocks, claudePrefix: prefix,
     } }] });
   }
+  const expected = prefixes.claudePrefix(request);
   measure(`claude-prefix-${turns}-turns`, { turns, wireBytes: Buffer.byteLength(JSON.stringify(request)) },
-    () => prefixes.validateClaudePrefixes(snapshot, request, 'same'), result => assert.equal(result, undefined));
+    // Older builds computed the next prefix in a separate pass after validation.
+    () => prefixes.validateClaudePrefixes(snapshot, request, 'same') ?? prefixes.claudePrefix(request),
+    result => assert.deepEqual(result, expected));
 }
 
 const sourceHashes = Object.fromEntries(['metadata/openrouterFallback.js', 'relay/openai.js', 'copilot/helpers.js', 'copilot/claudePrefix.js'].map(file =>

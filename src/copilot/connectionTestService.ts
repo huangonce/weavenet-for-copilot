@@ -112,15 +112,7 @@ export class ConnectionTestService {
     const testedAt = Date.now();
     try {
       const config = getConfig(profile);
-      const client = new RelayClient({
-        baseUrl: profile.baseUrl,
-        apiKey,
-        authScheme: config.apiType === 'messages' ? 'x-api-key' : 'bearer',
-        requestHeaders: profile.requestHeaders ?? {},
-        anthropicVersion: config.anthropicVersion,
-        requestTimeoutMs: config.requestTimeoutMs,
-        streamIdleTimeoutMs: config.streamIdleTimeoutMs,
-      });
+      const client = RelayClient.fromConfig(config, apiKey);
       const modelsStartedAt = Date.now();
       const { models, diagnostic } = await client.testModels(token);
       this.assertCurrent(task);

@@ -61,4 +61,10 @@ describe('Agent Host opaque replay carrier', () => {
     expect(() => decodeHostReplayMetadata('weavenet-replay:v1:' + 'A'.repeat(7 * 1024 * 1024))).toThrow();
     expect(() => hostReplayMetadata({ [PROTOCOL_REPLAY_METADATA_KEY]: 'x'.repeat(MAX_PROTOCOL_REPLAY_BYTES + 512 * 1024) })).toThrow();
   });
+
+  it('rejects invalid UTF-8 even when replacement characters could produce valid replay JSON', () => {
+    const payload = Buffer.from(JSON.stringify({ version: 1, metadata: { [PROTOCOL_REPLAY_METADATA_KEY]: protocol } }));
+    payload[payload.indexOf('original thought')] = 0xff;
+    expect(() => snapshot({ encrypted_content: 'weavenet-replay:v1:' + payload.toString('base64') })).toThrow('Invalid host replay');
+  });
 });

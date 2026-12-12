@@ -130,13 +130,15 @@ export class CacheStats {
     this.changes.fire();
   }
 
-  rows(window: CacheWindow = 0): CacheStatsRow[] {
+  rows(window: CacheWindow = 0, expanded?: ReadonlySet<number>): CacheStatsRow[] {
     return [...this.groups.values()].reverse().map(group => {
-      const lastRequests = group.lastRequests.slice(0, window || MAX_REQUESTS).map(sample => ({ ...sample }));
       const totalRequests = group.requests;
-      if (!window) return { ...group, totalRequests, diagnostics: { ...group.diagnostics }, lastRequests };
+      const limit = Math.min(window || MAX_REQUESTS, group.lastRequests.length);
+      const lastRequests = expanded && !expanded.has(group.route) ? []
+        : group.lastRequests.slice(0, limit).map(sample => ({ ...sample }));
+      if (!window || totalRequests <= window) return { ...group, totalRequests, diagnostics: { ...group.diagnostics }, lastRequests };
       const metrics = emptyMetrics();
-      for (const sample of lastRequests) accumulate(metrics, sample);
+      for (let i = 0; i < limit; i++) accumulate(metrics, group.lastRequests[i]);
       return { ...group, totalRequests, ...metrics, lastRequests };
     });
   }

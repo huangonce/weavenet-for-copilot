@@ -216,8 +216,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     const apiKey = await this.auth.getApiKey(profile);
     assertCurrent();
     if (!apiKey) throw vscode.LanguageModelError.NoPermissions(t('The API key for “{0}” is not configured.', profile.name));
-    const client = new RelayClient({ baseUrl: config.baseUrl, apiKey, requestHeaders: config.requestHeaders,
-      requestTimeoutMs: config.requestTimeoutMs, streamIdleTimeoutMs: config.streamIdleTimeoutMs });
+    const client = RelayClient.fromConfig(config, apiKey, 'responses');
     const serverCount = await client.countResponsesInputTokens({ model: binding.model.upstreamId, input, ...(instructions ? { instructions } : {}) }, token);
     assertCurrent();
     return { localEstimate, serverCount };

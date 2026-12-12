@@ -1272,6 +1272,13 @@ apiType: 'chat-completions' as const } satisfies RoutedModel;
     expect(estimateTextTokens('')).toBe(1);
   });
 
+  it.each(['abcd\n', 'a界語𠀀😀', 'あカ한ᄀㄱ', '\ud800ab\udc00', '𠮷野家 かな 한글 😀'.repeat(150)])(
+    'preserves code-point token estimates for ASCII and mixed scripts %#', text => {
+      const points = Array.from(text);
+      const wide = points.filter(point => /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(point));
+      expect(estimateTextTokens(text)).toBe(wide.length + Math.ceil((points.length - wide.length) / 4));
+    });
+
   it('formats network diagnostics with safe error codes but not messages or URLs', () => {
     const error = new TypeError('fetch failed for https://relay.example.test/private', {
       cause: Object.assign(new Error('socket closed with secret body'), { code: 'UND_ERR_SOCKET' }),

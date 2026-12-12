@@ -5,7 +5,7 @@ import { isClaudeTruncated } from '../relay/claude';
 import { supportsImageInputForRoutedModel, supportsToolCallingForModel } from '../relay/models';
 import type { ClaudeRequest } from '../relay/types';
 import { convertClaudeMessages, convertClaudeTools } from './convert';
-import { claudePrefix, validateClaudePrefixes } from './claudePrefix';
+import { validateClaudePrefixes } from './claudePrefix';
 import { resolveClaudeRequestCapabilities } from './requestCapabilities';
 import type { DebugLogger } from './requestDiagnostics';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
@@ -32,7 +32,7 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
   const { thinkingMode, thinking, forcedAllowed, maxOutputTokens, sampling } =
     resolveClaudeRequestCapabilities(context, required, replayAvailable);
   if (required && !forcedAllowed) throw new vscode.LanguageModelError('This model has not declared support for Required/forced tool choice. Select Auto tool mode or a supported model.');
-  const lastAssistant = [...messages.messages].reverse().find((message) => message.role === 'assistant');
+  const lastAssistant = messages.messages.findLast(message => message.role === 'assistant');
   const continuingThinking = lastAssistant?.content.some((part) => part.kind === 'thinking'
     && part.protocolReplay?.apiType === 'messages' && part.protocolReplay.identity === context.protocolIdentity
     && part.protocolReplay.claude?.some((block) => block.type === 'tool_use')
@@ -68,22 +68,13 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
     } : {}),
     ...thinking,
   };
-  validateClaudePrefixes(messages, request, context.protocolIdentity);
-  const signedPrefix = claudePrefix(request);
+  const signedPrefix = validateClaudePrefixes(messages, request, context.protocolIdentity);
   logClaudeRequest(debug, config, request);
   const replayBudget = new ReplayBudget();
   let replyText = '';
   let stopReason: string | undefined;
   let replyContent: readonly ClaudeContentBlock[] | undefined;
-  const client = new RelayClient({
-    baseUrl: config.baseUrl,
-    apiKey,
-    requestHeaders: config.requestHeaders,
-    authScheme: 'x-api-key',
-    anthropicVersion: config.anthropicVersion,
-    requestTimeoutMs: config.requestTimeoutMs,
-    streamIdleTimeoutMs: config.streamIdleTimeoutMs,
-  });
+  const client = RelayClient.fromConfig(config, apiKey, 'messages');
 
   await runResponseLifecycle(context, 'Claude', request.messages.length, request.tools?.length ?? 0, async (output, diagnostics) => {
     await client.streamClaudeMessages(request, {

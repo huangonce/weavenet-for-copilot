@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { claudePrefix, validateClaudePrefixes } from '../../src/copilot/claudePrefix';
 import { createCanonicalSnapshot } from '../../src/copilot/canonicalRequest';
 import type { ClaudeContentBlock, ClaudeRequest } from '../../src/relay/types';
@@ -62,7 +62,41 @@ describe('Claude prefix hash contract', () => {
   it('validates retained prefixes even when carriers repeat or arrive out of order', () => {
     const wire = request();
     const first = state(wire, 1), second = state(wire, 3);
-    expect(() => validateClaudePrefixes(snapshot(second, first, first), wire, identity)).not.toThrow();
+    expect(validateClaudePrefixes(snapshot(second, first, first), wire, identity)).toEqual({ hash: hashes[5], messageCount: 5 });
+    expect(validateClaudePrefixes(snapshot(), wire, identity)).toEqual({ hash: hashes[5], messageCount: 5 });
+  });
+
+  it('checks every copy of the same signed turn, including detached tool arguments', () => {
+    const wire = request();
+    const saved = state(wire, 1);
+    const other = structuredClone(saved);
+    expect(validateClaudePrefixes(snapshot(saved, other), wire, identity).hash).toBe(hashes[5]);
+    const tool = other.claude![2];
+    if (tool.type !== 'tool_use') throw new Error('Missing fixture tool');
+    tool.input = { cache_control: 'edited business value' };
+    expect(() => validateClaudePrefixes(snapshot(saved, other), wire, identity)).toThrow('earlier messages changed');
+    expect(() => validateClaudePrefixes(snapshot(saved, { ...saved, claudePrefix: { hash: hashes[2], messageCount: 1 } }),
+      wire, identity)).toThrow('earlier messages changed');
+  });
+
+  it('serializes each wire message once while validating signed turns and producing the next digest', () => {
+    const wire = request();
+    const first = state(wire, 1);
+    const last = state(wire, 3);
+    const stored = snapshot(last, first, last);
+    for (let i = 0; i < 256; i++) {
+      wire.messages.push({ role: 'assistant', content: `answer ${i}` }, { role: 'user', content: `question ${i}` });
+    }
+    const expected = claudePrefix(wire);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      const current = validateClaudePrefixes(stored, wire, identity);
+      const serializations = stringify.mock.calls.length;
+      expect(current).toEqual(expected);
+      expect(serializations).toBe(1 + wire.messages.length);
+    } finally {
+      stringify.mockRestore();
+    }
   });
 
   it.each(['system', 'tool schema', 'prior text', 'signature', 'redacted data', 'missing turn'])(

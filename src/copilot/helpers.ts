@@ -91,14 +91,19 @@ export function parseToolArguments(value: string): object {
   return parsed;
 }
 
+const cjkScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
 export function estimateTextTokens(value: string): number {
+  if (!/[^\p{ASCII}]/u.test(value)) return Math.max(1, Math.ceil(value.length / 4));
   let cjk = 0;
   let other = 0;
-  for (const character of value) {
-    if (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(character)) cjk++;
+  for (let index = 0; index < value.length; index++) {
+    const point = value.codePointAt(index)!;
+    if (point > 0xffff) index++;
+    if ((point >= 0x4e00 && point <= 0x9fff) || (point > 0x7f && cjkScript.test(String.fromCodePoint(point)))) cjk++;
     else other++;
   }
-  return Math.max(1, cjk + Math.ceil(other / 4));
+  return cjk + Math.ceil(other / 4);
 }
 
 export function createThinkingPart(

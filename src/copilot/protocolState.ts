@@ -30,6 +30,7 @@ export function warnProtocolReplayUnavailable(protocol: 'OpenAI' | 'Responses' |
 }
 
 function prepareProtocolTools(calls: readonly ToolCall[]): vscode.LanguageModelToolCallPart[] {
+  if (!calls.length) return [];
   const ids = new Set<string>();
   for (const call of calls) {
     if (!call.id || ids.has(call.id)) throw new vscode.LanguageModelError('Protocol tool call IDs must be non-empty and unique.');

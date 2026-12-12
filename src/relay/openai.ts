@@ -14,6 +14,11 @@ export interface OpenAIRequestOptions {
   readonly sendClientRequestId?: boolean;
 }
 
+interface PendingToolState {
+  argumentEnd: number;
+  provisionalId: boolean;
+}
+
 interface OpenAIStreamState {
   responseParts: number;
   started: boolean;
@@ -22,8 +27,7 @@ interface OpenAIStreamState {
   finishReason?: string;
   toolCalls?: number;
   pendingToolBytes?: number;
-  pendingArgumentEnds?: Map<number, number>;
-  provisionalIds?: Set<number>;
+  pendingTools?: Map<number, PendingToolState>;
 }
 
 // Local Extension Host memory guards, not upstream API limits. The event size
@@ -130,32 +134,17 @@ export async function processOpenAIStream(
 }> {
   const pendingToolCalls = new Map<number, ToolCall>();
   const state: OpenAIStreamState = { responseParts: 0, started: false, sawFinishReason: false };
-  // A usage chunk or a late relay error can follow finish_reason. Keep the
-  // validated batch private until the transport has actually settled.
-  const completed: ToolCall[] = [];
-  const staged = { ...callbacks, onToolCall: (call: ToolCall) => completed.push(call) };
   const terminal = await readSseStream(response, {
-    protocol: 'OpenAI', idleTimeoutMs, token, maxEventBytes,
-    onEventData: (data) => processOpenAISseData(data, pendingToolCalls, staged, state),
+    protocol: 'OpenAI', idleTimeoutMs, token, maxEventBytes, includeEventType: true,
+    onEventData: (data, eventType) => processOpenAISseData(data, pendingToolCalls, callbacks, state, eventType),
   });
-  if (terminal && !state.sawFinishReason) {
-    const flushed = flushToolCalls(pendingToolCalls, staged);
-    state.pendingToolBytes = 0;
-    state.pendingArgumentEnds?.clear();
-    state.responseParts += flushed;
-    state.toolCalls = (state.toolCalls ?? 0) + flushed;
-  } else if ((terminal || state.sawFinishReason) && pendingToolCalls.size > 0) {
-    throw createRelayStreamError(
-      'OpenAI',
-      `finish_reason=${state.finishReason ?? 'unknown'} was received with unfinished tool calls`,
-    );
-  }
-  if (completed.length) {
-    validateOpenAIFinishReason(state.finishReason, completed.length);
-    for (const call of completed) {
-      if (token?.isCancellationRequested) throw new DOMException('Request cancelled', 'AbortError');
-      callbacks.onToolCall(call);
+  // A usage chunk or a late relay error can follow finish_reason. Publish
+  // straight from the pending batch only after the transport settles.
+  if ((terminal || state.sawFinishReason) && pendingToolCalls.size) {
+    if (state.sawFinishReason && state.finishReason !== 'tool_calls') {
+      throw createRelayStreamError('OpenAI', 'received unfinished tool calls');
     }
+    flushToolCalls(pendingToolCalls, callbacks, state, token);
   }
   return {
     responseParts: state.responseParts, started: state.started, sawFinishReason: state.sawFinishReason,
@@ -172,7 +161,10 @@ export function processOpenAISseLine(
   const trimmed = line.trim();
   if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) return false;
   const data = trimmed.slice('data:'.length).trim();
-  return processOpenAISseData(data, pendingToolCalls, callbacks, state);
+  const terminal = processOpenAISseData(data, pendingToolCalls, callbacks, state);
+  // The standalone line parser has no enclosing transport to flush the batch.
+  if (state.finishReason === 'tool_calls' && pendingToolCalls.size) flushToolCalls(pendingToolCalls, callbacks, state);
+  return terminal;
 }
 
 function processOpenAISseData(
@@ -180,11 +172,17 @@ function processOpenAISseData(
   pendingToolCalls: Map<number, ToolCall>,
   callbacks: StreamCallbacks,
   state: OpenAIStreamState,
+  eventType?: string,
 ): boolean {
-  if (data === '[DONE]') return true;
-  if (!data) return false;
+  if (!data || data === '[DONE]') {
+    if (eventType === 'error') throw createRelayStreamError('OpenAI', 'relay stream error');
+    return Boolean(data);
+  }
   const chunk = parseOpenAIStreamJson(data);
-  if (chunk.error) throw createRelayStreamError('OpenAI', chunk.error);
+  if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) throw createRelayStreamError('OpenAI', 'invalid stream event');
+  if (chunk.error != null || eventType === 'error' || ('type' in chunk && chunk.type === 'error')) {
+    throw createRelayStreamError('OpenAI', chunk.error ?? chunk);
+  }
   if (chunk.usage) {
     if (!state.started) {
       state.started = true;
@@ -233,13 +231,6 @@ function processOpenAISseData(
     state.sawFinishReason = true;
     state.finishReason = choice.finish_reason;
     callbacks.onOpenAIFinishReason?.(choice.finish_reason);
-    if (choice.finish_reason === 'tool_calls') {
-      const flushed = flushToolCalls(pendingToolCalls, callbacks);
-      state.pendingToolBytes = 0;
-      state.pendingArgumentEnds?.clear();
-      state.responseParts += flushed;
-      state.toolCalls = (state.toolCalls ?? 0) + flushed;
-    }
   }
   return false;
 }
@@ -259,7 +250,8 @@ export async function processOpenAIFullResponse(
   } catch {
     throw createRelayStreamError('OpenAI', 'received malformed JSON from the relay');
   }
-  if (payload.error) throw createRelayStreamError('OpenAI', payload.error);
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw createRelayStreamError('OpenAI', 'invalid response envelope');
+  if (payload.error != null) throw createRelayStreamError('OpenAI', payload.error);
   if (payload.usage) callbacks.onOpenAIUsage?.(payload.usage);
   const choice = payload.choices?.[0];
   const message = choice?.message;
@@ -270,6 +262,7 @@ export async function processOpenAIFullResponse(
   if (text) { callbacks.onContent(text); parts++; }
   if (message?.refusal) { callbacks.onRefusal?.(message.refusal); parts++; }
   const completedToolCalls = message?.tool_calls ?? [];
+  if (!Array.isArray(completedToolCalls)) throw createRelayStreamError('OpenAI', 'received invalid tool calls');
   validateToolCalls(completedToolCalls);
   const toolCalls = completedToolCalls.length;
   if (choice?.finish_reason) callbacks.onOpenAIFinishReason?.(choice.finish_reason);
@@ -286,64 +279,77 @@ function mergeToolCallDeltas(
   pendingToolCalls: Map<number, ToolCall>,
   state: OpenAIStreamState,
 ): void {
-  let pendingBytes = state.pendingToolBytes ?? [...pendingToolCalls.values()].reduce((bytes, call) => bytes + toolCallBytes(call), 0);
-  const argumentEnds = state.pendingArgumentEnds ??= new Map<number, number>();
-  for (const delta of deltas ?? []) {
-    if (!Number.isSafeInteger(delta.index) || delta.index < 0) {
+  if (!Array.isArray(deltas)) throw createRelayStreamError('OpenAI', 'received invalid tool call deltas');
+  let pendingBytes = state.pendingToolBytes ?? 0;
+  if (state.pendingToolBytes === undefined && pendingToolCalls.size) {
+    for (const call of pendingToolCalls.values()) pendingBytes += toolCallBytes(call);
+  }
+  const progress = state.pendingTools ??= new Map<number, PendingToolState>();
+  for (const delta of deltas) {
+    if (!delta || !Number.isSafeInteger(delta.index) || delta.index < 0) {
       throw createRelayStreamError('OpenAI', 'received an invalid tool call index');
     }
-    const prior = pendingToolCalls.get(delta.index);
-    if (delta.id != null && (typeof delta.id !== 'string' || !delta.id.trim()
-      || (prior && prior.id !== delta.id && !state.provisionalIds?.has(delta.index)))) {
-      throw createRelayStreamError('OpenAI', 'received inconsistent tool call identity');
+    const { index, id, function: fn } = delta;
+    if ((delta.type != null && delta.type !== 'function')
+      || (fn != null && (typeof fn !== 'object' || Array.isArray(fn)))
+      || (fn?.name != null && typeof fn.name !== 'string')) {
+      throw createRelayStreamError('OpenAI', 'received invalid tool call metadata');
     }
-    if (!prior && pendingToolCalls.size >= MAX_PENDING_TOOL_CALLS) {
-      throw createRelayStreamError('OpenAI', `pending tool calls exceed the local ${MAX_PENDING_TOOL_CALLS}-call buffer limit`);
+    const prior = pendingToolCalls.get(index);
+    const previous = progress.get(index);
+    let call: ToolCall;
+    if (prior && id == null && !fn?.name) {
+      call = prior;
+    } else {
+      if (id != null && (typeof id !== 'string' || !id.trim()
+        || (prior && prior.id !== id && !previous?.provisionalId))) {
+        throw createRelayStreamError('OpenAI', 'received inconsistent tool call identity');
+      }
+      if (!prior && pendingToolCalls.size >= MAX_PENDING_TOOL_CALLS) {
+        throw createRelayStreamError('OpenAI', `pending tool calls exceed the local ${MAX_PENDING_TOOL_CALLS}-call buffer limit`);
+      }
+      const nextId = id ?? prior?.id ?? `call_${index}`;
+      const oldName = prior?.function.name ?? '';
+      let name = oldName;
+      if (fn?.name && !oldName.startsWith(fn.name)) {
+        name = fn.name.startsWith(oldName) ? fn.name : oldName + fn.name;
+      }
+      if (nextId !== prior?.id) pendingBytes += Buffer.byteLength(nextId) - Buffer.byteLength(prior?.id ?? '');
+      if (name !== oldName) pendingBytes += Buffer.byteLength(name) - Buffer.byteLength(oldName);
+      call = { id: nextId, type: 'function', function: { name, arguments: prior?.function.arguments ?? '' } };
     }
-    const current: ToolCall = prior ? { ...prior, function: { ...prior.function } } : {
-      id: delta.id ?? `call_${delta.index}`,
-      type: 'function' as const,
-      function: { name: '', arguments: '' },
-    };
-    let argumentEnd = argumentEnds.get(delta.index)
-      ?? (prior ? prior.function.arguments.charCodeAt(prior.function.arguments.length - 1) : NaN);
-    let argumentBytesChange = 0;
-    if (delta.id) current.id = delta.id;
-    if (delta.function?.name) {
-      const nameDelta = delta.function.name;
-      if (!current.function.name) current.function.name = nameDelta;
-      else if (nameDelta === current.function.name || current.function.name.startsWith(nameDelta)) {
-        // Ignore repeated complete snapshots and stale prefixes.
-      } else if (nameDelta.startsWith(current.function.name)) current.function.name = nameDelta;
-      else current.function.name += nameDelta;
+
+    let args = call.function.arguments;
+    let end = previous?.argumentEnd ?? args.charCodeAt(args.length - 1);
+    const fragment: unknown = fn?.arguments;
+    if (typeof fragment === 'string' && fragment.length) {
+      // Deltas are append-only, even when a nested object repeats a prefix.
+      // A surrogate pair split across frames occupies four UTF-8 bytes, not six.
+      const first = fragment.charCodeAt(0);
+      const joined = end >= 0xd800 && end <= 0xdbff && first >= 0xdc00 && first <= 0xdfff;
+      pendingBytes += Buffer.byteLength(fragment) - (joined ? 2 : 0);
+      args += fragment;
+      end = fragment.charCodeAt(fragment.length - 1);
+    } else if (fragment != null && typeof fragment !== 'string') {
+      const snapshot = JSON.stringify(fragment);
+      pendingBytes += Buffer.byteLength(snapshot) - Buffer.byteLength(args);
+      args = snapshot;
+      end = args.charCodeAt(args.length - 1);
     }
-    const argumentsDelta: unknown = delta.function?.arguments;
-    if (typeof argumentsDelta === 'string') {
-      const merged = mergeToolArgumentDelta(current.function.arguments, argumentsDelta, argumentEnd);
-      current.function.arguments = merged.value;
-      argumentBytesChange = merged.bytesChange;
-      argumentEnd = merged.end;
-    } else if (argumentsDelta !== undefined && argumentsDelta !== null) {
-      current.function.arguments = JSON.stringify(argumentsDelta);
-      argumentBytesChange = Buffer.byteLength(current.function.arguments, 'utf8')
-        - Buffer.byteLength(prior?.function.arguments ?? '', 'utf8');
-      argumentEnd = current.function.arguments.charCodeAt(current.function.arguments.length - 1);
-    }
-    const idBytesChange = current.id === prior?.id ? 0
-      : Buffer.byteLength(current.id, 'utf8') - Buffer.byteLength(prior?.id ?? '', 'utf8');
-    const nameBytesChange = current.function.name === prior?.function.name ? 0
-      : Buffer.byteLength(current.function.name, 'utf8') - Buffer.byteLength(prior?.function.name ?? '', 'utf8');
-    const bytes = pendingBytes + idBytesChange + nameBytesChange + argumentBytesChange;
-    if (bytes > MAX_PENDING_TOOL_BYTES) {
+    if (pendingBytes > MAX_PENDING_TOOL_BYTES) {
       throw createRelayStreamError('OpenAI', `pending tool calls exceed the local ${MAX_PENDING_TOOL_BYTES}-byte buffer limit`);
     }
-    state.pendingToolBytes = pendingBytes = bytes;
-    // A relay may supply an ID after the first fragment. A real ID can
-    // itself be "call_0", so its spelling cannot indicate a placeholder.
-    if (!prior && !delta.id) (state.provisionalIds ??= new Set()).add(delta.index);
-    if (delta.id) state.provisionalIds?.delete(delta.index);
-    argumentEnds.set(delta.index, argumentEnd);
-    pendingToolCalls.set(delta.index, current);
+    // Commit only after all checks. The common argument-only path allocates
+    // neither a new ToolCall nor any bookkeeping objects per fragment.
+    state.pendingToolBytes = pendingBytes;
+    call.function.arguments = args;
+    if (call !== prior) pendingToolCalls.set(index, call);
+    if (previous) {
+      previous.argumentEnd = end;
+      if (id != null) previous.provisionalId = false;
+    } else {
+      progress.set(index, { argumentEnd: end, provisionalId: !prior && id == null });
+    }
   }
 }
 
@@ -352,35 +358,26 @@ function toolCallBytes(call: ToolCall): number {
     + Buffer.byteLength(call.function.arguments, 'utf8');
 }
 
-function mergeToolArgumentDelta(current: string, incoming: string, previousEnd: number): {
-  value: string; bytesChange: number; end: number;
-} {
-  // Chat arguments are append-only deltas. A nested object can repeat the
-  // current prefix, so its contents cannot distinguish a delta from a snapshot.
-  // A JSON string can encode the two halves of a surrogate pair in separate
-  // events. Joined UTF-8 then uses four bytes rather than two replacements (6).
-  const first = incoming.charCodeAt(0);
-  const joinedSurrogate = previousEnd >= 0xd800 && previousEnd <= 0xdbff && first >= 0xdc00 && first <= 0xdfff;
-  return {
-    value: current + incoming,
-    bytesChange: Buffer.byteLength(incoming, 'utf8') - (joinedSurrogate ? 2 : 0),
-    end: incoming.length ? incoming.charCodeAt(incoming.length - 1) : previousEnd,
-  };
-}
-
-function flushToolCalls(pending: Map<number, ToolCall>, callbacks: StreamCallbacks): number {
-  const toolCalls = [...pending].sort(([a], [b]) => a - b).map(([, toolCall]) => toolCall);
-  emitValidatedToolCalls(toolCalls, callbacks);
-  pending.clear();
-  return toolCalls.length;
-}
-
-function emitValidatedToolCalls(toolCalls: readonly ToolCall[], callbacks: StreamCallbacks): void {
+function flushToolCalls(
+  pending: Map<number, ToolCall>, callbacks: StreamCallbacks, state: OpenAIStreamState, token?: CancellationToken,
+): void {
+  const toolCalls = pending.size === 1 ? [...pending.values()]
+    : [...pending.keys()].sort((a, b) => a - b).map(index => pending.get(index)!);
   validateToolCalls(toolCalls);
-  for (const toolCall of toolCalls) callbacks.onToolCall(toolCall);
+  pending.clear();
+  state.pendingTools?.clear();
+  state.pendingToolBytes = 0;
+  state.responseParts += toolCalls.length;
+  state.toolCalls = toolCalls.length;
+  for (const toolCall of toolCalls) {
+    if (token?.isCancellationRequested) throw new DOMException('Request cancelled', 'AbortError');
+    callbacks.onToolCall(toolCall);
+  }
 }
 
 function validateToolCalls(toolCalls: readonly ToolCall[]): void {
+  if (toolCalls.length === 1) return validateToolCall(toolCalls[0]);
+  if (toolCalls.length === 0) return;
   const ids = new Set<string>();
   for (const toolCall of toolCalls) {
     validateToolCall(toolCall);
@@ -390,9 +387,12 @@ function validateToolCalls(toolCalls: readonly ToolCall[]): void {
 }
 
 function validateToolCall(toolCall: ToolCall): void {
-  if (!toolCall.id.trim() || !toolCall.function.name.trim()) {
+  if (typeof toolCall?.id !== 'string' || !toolCall.id.trim()
+    || (toolCall.type != null && toolCall.type !== 'function')
+    || typeof toolCall.function?.name !== 'string' || !toolCall.function.name.trim()) {
     throw createRelayStreamError('OpenAI', 'received an incomplete tool call');
   }
+  if (typeof toolCall.function.arguments !== 'string') throw createRelayStreamError('OpenAI', 'received invalid tool call arguments');
   const argumentsValue = toolCall.function.arguments.trim();
   if (!argumentsValue) return;
   try {

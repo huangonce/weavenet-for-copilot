@@ -33,9 +33,7 @@ export function isReservedRelayHeader(name: string): boolean {
  * `Headers.set` supplies the same validation, whitespace normalization and
  * case-insensitive last-write-wins behavior used by {@link RelayClient}.
  */
-export function canonicalRelayHeaders(
-  requestHeaders: Readonly<Record<string, string>>,
-): Array<readonly [name: string, value: string]> {
+export function filteredRelayHeaders(requestHeaders: Readonly<Record<string, string>>): Headers {
   const headers = new Headers();
   for (const [name, value] of Object.entries(requestHeaders)) {
     if (isReservedRelayHeader(name)) continue;
@@ -45,9 +43,11 @@ export function canonicalRelayHeaders(
       // Ignore malformed settings exactly as the request layer does.
     }
   }
-  return [...headers.entries()]
-    .map(([name, value]) => [name, value] as const)
-    .sort(([left], [right]) => left.localeCompare(right));
+  return headers;
+}
+
+export function canonicalRelayHeaders(requestHeaders: Readonly<Record<string, string>>): Array<readonly [string, string]> {
+  return [...filteredRelayHeaders(requestHeaders)].sort(([left], [right]) => left.localeCompare(right));
 }
 
 /**

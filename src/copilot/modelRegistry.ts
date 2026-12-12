@@ -37,15 +37,7 @@ export async function loadAllModels(
   const directory = [...previousDirectory];
   let directoryError: unknown;
   if (apiKey) {
-    const client = new RelayClient({
-      baseUrl: config.baseUrl,
-      apiKey,
-      requestHeaders: config.requestHeaders,
-      authScheme: config.apiType === 'messages' ? 'x-api-key' : 'bearer',
-      anthropicVersion: config.anthropicVersion,
-      requestTimeoutMs: config.requestTimeoutMs,
-      streamIdleTimeoutMs: config.streamIdleTimeoutMs,
-    });
+    const client = RelayClient.fromConfig(config, apiKey);
     let discoveredDirectory: RoutedModel[] | undefined;
     try {
       const response = await client.listModels(token);

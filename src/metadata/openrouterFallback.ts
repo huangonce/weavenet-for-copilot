@@ -60,6 +60,16 @@ interface OpenRouterCatalogEntry {
   readonly referencePricing?: ReferencePricing;
 }
 
+interface CatalogIndex {
+  readonly ids: string[];
+  readonly fullIds: Map<string, number>;
+  readonly bareIds: Map<string, number | undefined>;
+}
+
+// An extension host may assemble many connections from one global snapshot.
+// Index positions, not entries, so refreshed capabilities are always read live.
+const catalogIndexes = new WeakMap<OpenRouterCatalogEntry[], CatalogIndex>();
+
 /**
  * Schedules a fire-and-forget background refresh of the OpenRouter catalog.
  *
@@ -186,33 +196,43 @@ export function enrichModelsWithOpenRouter(models: RoutedModel[]): RoutedModel[]
   // the new key triggers a full fetch without the previous ETag.
   const entries = getCachedData<OpenRouterCatalogEntry[]>(OPENROUTER_CACHE_KEY)
     ?? getCachedData<OpenRouterCatalogEntry[]>(LEGACY_OPENROUTER_CACHE_KEY);
-  if (!isValidCatalog(entries) || entries.length === 0) return models;
-  const fullIds = new Map<string, OpenRouterCatalogEntry>();
-  const bareIds = new Map<string, OpenRouterCatalogEntry | undefined>();
-  for (const entry of entries) {
-    const fullId = entry.fullId.toLowerCase();
-    const bareId = entry.id.toLowerCase();
-    if (!fullIds.has(fullId)) fullIds.set(fullId, entry);
-    // Even repeated identical full IDs make a bare ID ambiguous, as before.
-    bareIds.set(bareId, bareIds.has(bareId) ? undefined : entry);
-  }
-  return models.map((model) => {
+  if (!Array.isArray(entries) || !entries.length || entries.length > OPENROUTER_MAX_ENTRIES) return models;
+  const index = indexCatalog(entries);
+  if (!index) return models;
+  return models.map(model => {
     const modelId = model.id.toLowerCase();
-    return enrichModelFromOpenRouter(model, fullIds.get(modelId) ?? bareIds.get(modelId));
+    const position = index.fullIds.get(modelId) ?? index.bareIds.get(modelId);
+    return position === undefined ? model : enrichModelFromOpenRouter(model, entries[position]);
   });
 }
 
-function isValidCatalog(value: unknown): value is OpenRouterCatalogEntry[] {
-  return Array.isArray(value) && value.length <= OPENROUTER_MAX_ENTRIES && value.every((entry) =>
-    Boolean(entry)
-    && typeof entry === 'object'
-    && isNonEmptyString((entry as OpenRouterCatalogEntry).id)
-    && isNonEmptyString((entry as OpenRouterCatalogEntry).fullId)
-    && validOptionalPositive((entry as OpenRouterCatalogEntry).contextWindow)
-    && validOptionalPositive((entry as OpenRouterCatalogEntry).maxOutputTokens)
-    && validOptionalBoolean((entry as OpenRouterCatalogEntry).vision)
-    && validOptionalBoolean((entry as OpenRouterCatalogEntry).toolCalling)
-    && validOptionalBoolean((entry as OpenRouterCatalogEntry).reasoning));
+function indexCatalog(entries: OpenRouterCatalogEntry[]): CatalogIndex | undefined {
+  const cached = catalogIndexes.get(entries);
+  let reusable = cached?.ids.length === entries.length * 2;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry || !isNonEmptyString(entry.id) || !isNonEmptyString(entry.fullId)
+      || !validOptionalPositive(entry.contextWindow) || !validOptionalPositive(entry.maxOutputTokens)
+      || !validOptionalBoolean(entry.vision) || !validOptionalBoolean(entry.toolCalling)
+      || !validOptionalBoolean(entry.reasoning)) return undefined;
+    if (reusable && cached && (cached.ids[2 * i] !== entry.id || cached.ids[2 * i + 1] !== entry.fullId)) reusable = false;
+  }
+  if (reusable) return cached;
+
+  const ids: string[] = [];
+  const fullIds = new Map<string, number>();
+  const bareIds = new Map<string, number | undefined>();
+  for (const [position, entry] of entries.entries()) {
+    ids.push(entry.id, entry.fullId);
+    const fullId = entry.fullId.toLowerCase();
+    const bareId = entry.id.toLowerCase();
+    if (!fullIds.has(fullId)) fullIds.set(fullId, position);
+    // Even repeated identical full IDs make a bare ID ambiguous, as before.
+    bareIds.set(bareId, bareIds.has(bareId) ? undefined : position);
+  }
+  const index = { ids, fullIds, bareIds };
+  catalogIndexes.set(entries, index);
+  return index;
 }
 
 function positiveFinite(value: unknown): number | undefined {
@@ -237,10 +257,8 @@ function isNonEmptyString(value: unknown): value is string {
 
 function enrichModelFromOpenRouter(
   model: RoutedModel,
-  entry: OpenRouterCatalogEntry | undefined,
+  entry: OpenRouterCatalogEntry,
 ): RoutedModel {
-  if (!entry) return model;
-
   const contextWindow = model.contextWindow ?? entry.contextWindow;
   const maxOutputTokens = model.maxOutputTokens ?? entry.maxOutputTokens;
   const imageInput = model.imageInput ?? entry.vision;

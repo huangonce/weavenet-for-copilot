@@ -33,13 +33,7 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
   const tools = supportsToolCallingForModel(routedModel, config)
     ? convertTools(options.tools, routedModel.openai?.strictTools === true)
     : undefined;
-  const client = new RelayClient({
-    baseUrl: config.baseUrl,
-    apiKey,
-    requestHeaders: config.requestHeaders,
-    requestTimeoutMs: config.requestTimeoutMs,
-    streamIdleTimeoutMs: config.streamIdleTimeoutMs,
-  });
+  const client = RelayClient.fromConfig(config, apiKey, 'chat-completions');
   const promptCacheKey = resolveCacheCapabilities(config, routedModel).sendKey
     ? getOpenAIPromptCacheKey(config)
     : undefined;
@@ -146,13 +140,7 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
   const tools = supportsToolCallingForModel(routedModel, config)
     ? convertResponsesTools(options.tools, routedModel.openai?.strictTools === true)
     : undefined;
-  const client = new RelayClient({
-    baseUrl: config.baseUrl,
-    apiKey,
-    requestHeaders: config.requestHeaders,
-    requestTimeoutMs: config.requestTimeoutMs,
-    streamIdleTimeoutMs: config.streamIdleTimeoutMs,
-  });
+  const client = RelayClient.fromConfig(config, apiKey, 'responses');
   const replayAvailable = hasProtocolReplayCarrier();
   if (!replayAvailable) warnProtocolReplayUnavailable('Responses');
   const encryptedReasoning = routedModel.openai?.encryptedReasoning === true;

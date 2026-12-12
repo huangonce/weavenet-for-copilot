@@ -23,10 +23,11 @@ export function decodeHostReplayMetadata(value: unknown): Record<string, unknown
   if (typeof value !== 'string' || !value.startsWith(RESERVED_PREFIX)) return undefined;
   if (!value.startsWith(PREFIX) || value.length > MAX_ENCODED_LENGTH) throw new Error('Invalid host replay envelope.');
   const encoded = value.slice(PREFIX.length);
-  if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(encoded)) throw new Error('Invalid host replay envelope.');
+  if (!encoded || encoded.length % 4 !== 0) throw new Error('Invalid host replay envelope.');
   const bytes = Buffer.from(encoded, 'base64');
+  // Re-encoding rejects ignored bytes, non-standard alphabets and invalid padding.
   if (bytes.length > MAX_PAYLOAD_BYTES || bytes.toString('base64') !== encoded) throw new Error('Invalid host replay envelope.');
-  const envelope: unknown = JSON.parse(bytes.toString('utf8'));
+  const envelope: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
   if (!record(envelope) || envelope.version !== 1 || Object.keys(envelope).some(key => key !== 'version' && key !== 'metadata')
     || !record(envelope.metadata)) throw new Error('Invalid host replay envelope.');
   const metadata = envelope.metadata;

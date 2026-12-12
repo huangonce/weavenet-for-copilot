@@ -27,6 +27,8 @@ describe('in-memory cache usage', () => {
       diagnostics: { cache_hit: 5, tools_changed: 15 } });
     expect(stats.rows(5)[0]).toMatchObject({ requests: 5, input: 515, hitInput: 515, uncached: 65, written: 5 });
     expect(stats.rows(5)[0].lastRequests.map(sample => sample.inputTotal)).toEqual([105, 104, 103, 102, 101]);
+    expect(stats.rows(5, new Set())[0]).toEqual({ ...stats.rows(5)[0], lastRequests: [] });
+    expect(stats.rows(5, new Set([full.route]))).toEqual(stats.rows(5));
     expect(stats.items()[0].summary).toContain('Successful requests: 105');
   });
 
