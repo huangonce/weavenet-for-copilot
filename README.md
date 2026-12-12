@@ -74,6 +74,8 @@ Base URL 是 API 根路径，例如 `https://relay.example.com/v1`。远程 Rela
 
 `models` 只要求模型 `id`；`apiType` 留空时继承连接。既能定义目录中不存在的固定模型，也能覆盖发现模型的名称、API 或能力。覆盖只修改明确填写的字段，因此不必重复整个能力对象。同一 ID 的不同 API 声明保留为独立模型；相同 ID 与 API 的重复声明合并，后写的明确字段优先。收窄 `reasoningEfforts` 时会重新校验继承的默认 effort，避免发送新列表不允许的值。
 
+从 1.3.1 起，同名多协议模型与 ID 自带 `::responses`、`::messages` 或 `::chat-completions` 等后缀的模型使用独立的选择器标识。升级后若旧选择失效，请刷新模型并重新选择。视觉代理使用这类模型时，请在管理菜单中重新选择视觉代理模型。
+
 - `toolCalling`：工具调用支持。
 - `imageInput`：原生图片输入支持。明确的 `false` 可关闭来自公开目录的视觉声明。
 - `thinking`：推理支持；模型选择器可以显示思考工作量。Agent Host 通过 provider 的 `modelConfiguration.reasoningEffort` 传递选择值。该配置也可能包含 schema 默认值，因此有效的逐请求 `modelOptions.reasoningEffort` 优先，其次使用宿主配置，最后使用模型默认；非法值不覆盖有效的回退值。

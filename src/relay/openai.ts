@@ -18,10 +18,12 @@ interface OpenAIStreamState {
   responseParts: number;
   started: boolean;
   sawFinishReason: boolean;
+  choiceIndex?: number;
   finishReason?: string;
   toolCalls?: number;
   pendingToolBytes?: number;
   pendingArgumentEnds?: Map<number, number>;
+  provisionalIds?: Set<number>;
 }
 
 // Local Extension Host memory guards, not upstream API limits. The event size
@@ -191,6 +193,13 @@ function processOpenAISseData(
     callbacks.onOpenAIUsage?.(chunk.usage);
   }
   const choice = chunk.choices?.[0];
+  if (choice?.index !== undefined) {
+    if (!Number.isSafeInteger(choice.index) || choice.index < 0
+      || (state.choiceIndex !== undefined && choice.index !== state.choiceIndex)) {
+      throw createRelayStreamError('OpenAI', 'received an invalid or inconsistent choice index');
+    }
+    state.choiceIndex = choice.index;
+  }
   if (state.sawFinishReason && choice) {
     if (choice.delta?.tool_calls?.length || choice.delta?.content || choice.delta?.refusal
       || choice.delta?.reasoning || choice.delta?.reasoning_content
@@ -284,6 +293,10 @@ function mergeToolCallDeltas(
       throw createRelayStreamError('OpenAI', 'received an invalid tool call index');
     }
     const prior = pendingToolCalls.get(delta.index);
+    if (delta.id != null && (typeof delta.id !== 'string' || !delta.id.trim()
+      || (prior && prior.id !== delta.id && !state.provisionalIds?.has(delta.index)))) {
+      throw createRelayStreamError('OpenAI', 'received inconsistent tool call identity');
+    }
     if (!prior && pendingToolCalls.size >= MAX_PENDING_TOOL_CALLS) {
       throw createRelayStreamError('OpenAI', `pending tool calls exceed the local ${MAX_PENDING_TOOL_CALLS}-call buffer limit`);
     }
@@ -325,6 +338,10 @@ function mergeToolCallDeltas(
       throw createRelayStreamError('OpenAI', `pending tool calls exceed the local ${MAX_PENDING_TOOL_BYTES}-byte buffer limit`);
     }
     state.pendingToolBytes = pendingBytes = bytes;
+    // A relay may supply an ID after the first fragment. A real ID can
+    // itself be "call_0", so its spelling cannot indicate a placeholder.
+    if (!prior && !delta.id) (state.provisionalIds ??= new Set()).add(delta.index);
+    if (delta.id) state.provisionalIds?.delete(delta.index);
     argumentEnds.set(delta.index, argumentEnd);
     pendingToolCalls.set(delta.index, current);
   }
@@ -417,6 +434,10 @@ function extractText(value: string | Array<{ text?: string }> | null | undefined
   return text || undefined;
 }
 
+const STREAM_REJECTIONS = new Set(['streaming_not_supported', 'stream_not_supported', 'unsupported_streaming']);
+const PARAMETER_REJECTIONS = new Set(['unsupported_parameter', 'unsupported_value', 'unknown_parameter', 'unrecognized_parameter']);
+const GENERIC_REQUEST_ERRORS = new Set(['invalid_request_error', 'invalid_request', 'bad_request', 'invalid_parameter', 'invalid_value']);
+
 function isStreamingUnsupported({ error, body }: RelayErrorResponse): boolean {
   if (![400, 404, 415, 422, 501].includes(error.status)) return false;
   if (error.responseKind === 'text') return rejectsStreaming(body);
@@ -431,11 +452,19 @@ function isStreamingUnsupported({ error, body }: RelayErrorResponse): boolean {
   const envelope = payload as Record<string, unknown>;
   const detail = envelope.error && typeof envelope.error === 'object'
     ? envelope.error as Record<string, unknown> : envelope;
-  if (detail.param != null && detail.param !== 'stream') return false;
-  const code = error.upstreamCode?.toLowerCase();
-  if (code === 'streaming_not_supported' || code === 'stream_not_supported' || code === 'unsupported_streaming') return true;
-  if (detail.param === 'stream' && (code === 'unsupported_parameter' || code === 'unsupported_value'
-    || code === 'unknown_parameter' || code === 'unrecognized_parameter')) return true;
+  if ([detail.param, envelope.param].some(param => param != null && param !== 'stream')) return false;
+  // A message mentioning streaming cannot override a structured rejection
+  // for credentials, quota, model selection or another unrelated failure.
+  let explicit = false;
+  for (const field of [detail.code, detail.type, envelope.code, envelope.type]) {
+    if (field == null || field === '') continue;
+    if (typeof field !== 'string') return false;
+    const code = field.trim().toLowerCase();
+    if (STREAM_REJECTIONS.has(code)) explicit = true;
+    else if (PARAMETER_REJECTIONS.has(code)) explicit ||= (detail.param ?? envelope.param) === 'stream';
+    else if (!GENERIC_REQUEST_ERRORS.has(code)) return false;
+  }
+  if (explicit) return true;
   return rejectsStreaming(typeof envelope.error === 'string' ? envelope.error : detail.message ?? detail.detail);
 }
 

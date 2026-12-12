@@ -399,7 +399,7 @@ export async function compareInputTokens(provider: WeaveNetChatProvider): Promis
         ignoreFocusOut: true,
       }, token);
       if (text === undefined) return;
-      return { name: selection.model.name, ...await provider.compareInputTokenCount(selection.model.id, text, token) };
+      return { name: selection.model.name, ...await provider.compareInputTokenCount(selection.model.id, text, token, selection.model.version) };
     });
     if (result) void vscode.window.showInformationMessage(t('{0}: local estimate {1}, Relay input count {2}. Estimates are unchanged; this comparison covers the sample text only.',
       result.name, result.localEstimate, result.serverCount));

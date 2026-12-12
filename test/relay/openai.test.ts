@@ -87,6 +87,37 @@ describe('OpenAI response parsing', () => {
     }));
   });
 
+  it.each([
+    { label: 'explicit tool ID', choiceIndex: 0, callId: 'other' },
+    { label: 'choice index', choiceIndex: 1, callId: undefined },
+    { label: 'invalid choice index', choiceIndex: -1, callId: undefined },
+  ])('withholds the whole batch on a conflicting $label', async ({ choiceIndex, callId }) => {
+    const cb = callbacks();
+    const chunks = [
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { index: 0, id: 'call_0', function: { name: 'read', arguments: '{"q":' } },
+        { index: 1, id: 'call_1', function: { name: 'lookup', arguments: '{}' } },
+      ] } }] },
+      { choices: [{ index: choiceIndex, delta: { tool_calls: [
+        { index: 0, id: callId, function: { arguments: '"second"}' } },
+      ] }, finish_reason: 'tool_calls' }] },
+    ];
+    const stream = chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
+    await expect(processOpenAIStream(new Response(stream), cb, 1000)).rejects.toThrow(/index|identity/);
+    expect(cb.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it('accepts a late tool ID, repeated identical IDs and a relay without IDs', () => {
+    const harness = toolBudgetHarness();
+    harness.delta({ index: 0, function: { name: 'read', arguments: '{"q":' } });
+    harness.delta({ index: 0, id: 'real', function: { arguments: '"yes"' } });
+    harness.delta({ index: 0, id: 'real', function: { arguments: '}' } });
+    harness.delta({ index: 1, function: { name: 'lookup', arguments: '{}' } });
+    harness.expectExactBytes();
+    harness.finish();
+    expect(harness.cb.onToolCall.mock.calls.map(([call]) => call.id)).toEqual(['real', 'call_1']);
+  });
+
   it('uses the latest complete tool name and serializes object arguments', () => {
     const cb = callbacks();
     const state = { responseParts: 0, started: false, sawFinishReason: false };
@@ -158,7 +189,7 @@ describe('OpenAI response parsing', () => {
     const harness = toolBudgetHarness();
     const events = [
       { index: 7, function: { name: 'read_', arguments: '{"path":"\ud83d' } },
-      { index: 3, id: 'long_call_identifier', function: { name: 'alpha', arguments: '{"n":"a longer value"}' } },
+      { index: 3, function: { name: 'alpha', arguments: '{"n":"a longer value"}' } },
       { index: 7, id: 'call_😀', function: { name: 'file', arguments: '' } },
       { index: 7, function: { name: 'read_file', arguments: '\ude00' } },
       { index: 7, function: { arguments: '"}' } },
@@ -221,7 +252,7 @@ describe('OpenAI response parsing', () => {
 
     const accepted = harness.pending.get(0);
     expect(() => harness.delta({ index: 0, function: { arguments: ' ' } })).toThrow('local 4194304-byte buffer limit');
-    expect(() => harness.delta({ index: 0, id: 'changed', function: { arguments: ' ' } })).toThrow('local 4194304-byte buffer limit');
+    expect(() => harness.delta({ index: 0, id: 'changed', function: { arguments: ' ' } })).toThrow('tool call identity');
     expect(harness.pending.get(0)).toBe(accepted);
     harness.expectExactBytes();
     expect(harness.cb.onToolCall).not.toHaveBeenCalled();
@@ -504,6 +535,7 @@ describe('OpenAI response parsing', () => {
 
   it.each([
     { error: { code: 'unsupported_parameter', param: 'stream' } },
+    { error: { type: 'invalid_request_error', code: 'unsupported_parameter', message: 'Unsupported parameter: stream' } },
     { error: { code: 'streaming_not_supported' } },
     { error: { message: "Unsupported parameter: 'stream' is not supported with this model." } },
     { error: 'This model does not support streaming.' },
@@ -523,6 +555,10 @@ describe('OpenAI response parsing', () => {
   });
 
   it.each([
+    { body: JSON.stringify({ error: { code: 'invalid_api_key', message: 'Streaming disabled: invalid API key.' } }) },
+    { body: JSON.stringify({ error: { code: 'model_not_found', message: 'Streaming is not supported for unknown model' } }) },
+    { body: JSON.stringify({ error: { type: 'authentication_error', message: 'Streaming is disabled' } }) },
+    { body: JSON.stringify({ code: 'insufficient_quota', error: { message: 'Streaming disabled' } }) },
     { body: JSON.stringify({ error: { message: 'Unknown model', param: 'model' }, request: { stream: true } }) },
     { body: JSON.stringify({ error: { message: 'Invalid API key for streaming requests' } }) },
     { body: JSON.stringify({ error: { code: 'unsupported_parameter', param: 'stream_options', message: 'streaming is unsupported' } }) },
@@ -539,7 +575,7 @@ describe('OpenAI response parsing', () => {
     { body: '{"error":{"message":"Streaming is unsupported', contentType: 'application/json' },
     { body: 'Invalid request', statusText: 'Streaming' },
   ])('preserves one POST and the original error for %j', async ({ body, status = 400, statusText, contentType }) => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(body, {
       status, statusText, headers: { 'content-type': contentType ?? 'text/plain' },
     }));
     await expect(streamOpenAIChatCompletion({

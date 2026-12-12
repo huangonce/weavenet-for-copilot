@@ -114,7 +114,7 @@ export class ResponsesReplayCollector {
     if (done || !item || (event.item_id && item.id !== event.item_id)) {
       // Arguments can arrive before item.added. Give the placeholder the same
       // index and memory budget as any ordinary function item.
-      this.put({ type: 'function_call', id: event.item_id, name: '', arguments: event.arguments ?? '',
+      this.put({ type: 'function_call', id: event.item_id, name: event.name ?? '', arguments: event.arguments ?? '',
         status: done ? 'completed' : undefined }, index, !done);
       if (done) return;
       item = this.items.get(index);
@@ -167,6 +167,7 @@ export class ResponsesReplayCollector {
 
     const index = this.index(event.output_index ?? (event.item_id ? undefined : 0), event.item_id);
     const prior = this.items.get(index);
+    if (prior?.type === 'function_call') throw createRelayStreamError('Responses', 'function call changed output type');
     if (prior && (prior.type !== 'message' || (prior.id && event.item_id && prior.id !== event.item_id))) return;
     const partIndex = event.content_index ?? 0;
     if (!Number.isInteger(partIndex) || partIndex < 0 || partIndex >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Invalid Responses content index.');

@@ -13,8 +13,14 @@ interface ClaudeParseState {
   replay?: ClaudeReplayCollector;
   stopReason?: string;
   finished?: boolean;
-  openBlocks?: Set<number>;
+  blocks?: Map<number, ClaudeBlockState>;
   toolBudget?: ReplayBudget;
+}
+
+interface ClaudeBlockState {
+  type?: string;
+  closed?: boolean;
+  signed?: boolean;
 }
 
 export interface ClaudeRequestOptions {
@@ -127,6 +133,64 @@ export function processClaudeSseLine(
   return processClaudeSseData(data, tools, callbacks, state);
 }
 
+function trackClaudeBlock(event: ClaudeStreamEvent, state: ClaudeParseState): void {
+  const { type, delta, content_block: content } = event;
+  if (type !== 'content_block_start' && type !== 'content_block_delta' && type !== 'content_block_stop') {
+    if (content?.type === 'tool_use' || delta?.partial_json !== undefined || delta?.type === 'input_json_delta') {
+      throw createRelayStreamError('Claude', 'received a tool payload outside a content block');
+    }
+    return;
+  }
+  const blocks = state.blocks ??= new Map<number, ClaudeBlockState>();
+  const index = event.index ?? 0;
+  if (!Number.isInteger(index) || index < 0 || index >= MAX_PROTOCOL_REPLAY_ITEMS) {
+    throw createRelayStreamError('Claude', 'received an invalid content block index');
+  }
+  const current = blocks.get(index);
+  // Some relays repeat the final stop sequence before message_stop.
+  if (type === 'content_block_stop' && event.index != null && current?.closed) return;
+  if (state.stopReason) throw createRelayStreamError('Claude', 'received a content block after the stop reason');
+  if (current?.closed) throw createRelayStreamError('Claude', 'received content after a block ended');
+  if (type === 'content_block_stop') {
+    if (event.index == null || !current) throw createRelayStreamError('Claude', 'received an unmatched block stop');
+    current.closed = true;
+    return;
+  }
+  if (type === 'content_block_start') {
+    if (!content?.type || current || (content.type === 'tool_use' && event.index == null)) {
+      throw createRelayStreamError('Claude', 'received an invalid or repeated content block start');
+    }
+    blocks.set(index, { type: content.type, signed: typeof content.signature === 'string' && !!content.signature.trim() });
+    return;
+  }
+  // Some compatible relays send display deltas directly, with no start block.
+  // Only the legacy display-only path permits sharing such an implicit index.
+  if (!delta?.type
+    || (delta.partial_json !== undefined && delta.type !== 'input_json_delta')
+    || (delta.text !== undefined && delta.type !== 'text_delta')
+    || (delta.thinking !== undefined && delta.type !== 'thinking_delta')
+    || (delta.signature !== undefined && delta.type !== 'signature_delta')) {
+    throw createRelayStreamError('Claude', 'received malformed content block delta');
+  }
+  if (current?.type === 'tool_use' && delta.type !== 'input_json_delta') {
+    throw createRelayStreamError('Claude', 'received a non-tool delta for a tool block');
+  }
+  if (delta.type === 'input_json_delta') {
+    if (current?.type !== 'tool_use') throw createRelayStreamError('Claude', 'received tool input outside a tool block');
+  } else if (delta.type === 'text_delta') {
+    if ((current?.type && current.type !== 'text') || typeof delta.text !== 'string') {
+      throw createRelayStreamError('Claude', 'received an invalid text delta');
+    }
+  } else if (delta.type === 'thinking_delta' || delta.type === 'signature_delta') {
+    const fragment = delta.type === 'thinking_delta' ? delta.thinking : delta.signature;
+    if ((current?.type && current.type !== 'thinking') || typeof fragment !== 'string') {
+      throw createRelayStreamError('Claude', 'received an invalid thinking delta');
+    }
+    if (delta.type === 'signature_delta' && current && fragment.trim()) current.signed = true;
+  }
+  if (!current) blocks.set(index, {});
+}
+
 function processClaudeSseData(
   data: string,
   tools: Map<number, ToolCall>,
@@ -137,6 +201,7 @@ function processClaudeSseData(
   if (state.finished) return true;
   if (data === '[DONE]') return finishClaudeStream(tools, callbacks, state);
   const event = parseClaudeJson(data);
+  trackClaudeBlock(event, state);
   if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta') {
     // A missing or wrong index must never turn a parameterized call into an empty one.
     const index = event.index;
@@ -146,9 +211,6 @@ function processClaudeSseData(
     }
     (state.toolBudget ??= new ReplayBudget()).reserve(event.delta.partial_json);
     pending.function.arguments += event.delta.partial_json;
-  } else if (event.type === 'content_block_delta' && tools.has(event.index ?? 0)
-    && (event.delta?.type === 'text_delta' || event.delta?.type === 'thinking_delta' || event.delta?.type === 'signature_delta')) {
-    throw createRelayStreamError('Claude', 'received a non-tool delta for a tool block');
   }
   if (callbacks.onClaudeAssistantContent) {
     state.replay ??= new ClaudeReplayCollector();
@@ -177,19 +239,6 @@ function processClaudeSseData(
   const usage = event.usage ?? event.message?.usage;
   if (usage) callbacks.onClaudeUsage?.(usage, event.message?.id);
   if (state.stopReason === 'refusal') throw new ClaudeRefusalError();
-  if (event.type === 'content_block_start' || event.type === 'content_block_delta') {
-    const open = state.openBlocks ??= new Set();
-    const index = event.index ?? 0;
-    if (!Number.isInteger(index) || index < 0 || index >= MAX_PROTOCOL_REPLAY_ITEMS) {
-      throw createRelayStreamError('Claude', 'received an invalid content block index');
-    }
-    if (event.type === 'content_block_start' && (tools.has(index) || (event.content_block?.type === 'tool_use' && open.has(index)))) {
-      throw createRelayStreamError('Claude', 'received a repeated tool block index');
-    }
-    open.add(index);
-  } else if (event.type === 'content_block_stop') {
-    state.openBlocks?.delete(event.index ?? 0);
-  }
   if (event.type === 'content_block_start') {
     const block = event.content_block;
     if (block?.type === 'text' && block.text) { callbacks.onContent(block.text); state.parts++; }
@@ -272,8 +321,13 @@ export async function processClaudeFullResponse(
 }
 
 function finishClaudeStream(tools: Map<number, ToolCall>, callbacks: StreamCallbacks, state: ClaudeParseState): true {
-  if (state.stopReason === 'tool_use' && state.openBlocks?.size) {
-    throw createRelayStreamError('Claude', 'received an incomplete content block before tool use');
+  if (!isClaudeTruncated(state.stopReason)) {
+    for (const block of state.blocks?.values() ?? []) {
+      if (!block.closed && (state.stopReason === 'tool_use' || block.type === 'thinking' || block.type === 'redacted_thinking')) {
+        throw createRelayStreamError('Claude', 'received an incomplete content block');
+      }
+      if (block.type === 'thinking' && !block.signed) throw createRelayStreamError('Claude', 'thinking ended without a signature');
+    }
   }
   const calls = completedClaudeTools(tools, state.stopReason);
   const content = state.replay?.finish(calls, isClaudeTruncated(state.stopReason));

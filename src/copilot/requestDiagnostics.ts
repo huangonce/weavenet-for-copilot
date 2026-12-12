@@ -1,5 +1,5 @@
 import type { ExtensionConfig } from '../config/config';
-import type { CacheUsage } from './cacheStats';
+import { validCacheRead, type CacheUsage } from './cacheStats';
 import { RelayRequestError, RelayResponseParseError, RelayStreamError } from '../relay/errors';
 import { RelayTimeoutError } from '../relay/http';
 import { InvalidToolArgumentsError } from './helpers';
@@ -156,21 +156,21 @@ export function createRequestDiagnostics(
       if (diagnostic !== 'unknown') cacheDiagnostic = diagnostic;
     },
     getCacheUsage: () => ({
-      inputTotal: totalInputTokens(protocol, usage), cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+      ...inputUsage(protocol, usage), cacheWrite: usage.cacheWrite,
       ...(usage.inputUncached !== undefined ? { inputUncached: usage.inputUncached } : {}),
       ...(cacheDiagnostic ? { diagnostic: cacheDiagnostic } : {}),
     }),
     getUsage: () => {
-      const inputTotal = totalInputTokens(protocol, usage);
+      const { inputTotal, cacheRead } = inputUsage(protocol, usage);
       const total = usage.total ?? sumKnownCounts(inputTotal, usage.output);
       if (inputTotal === undefined && usage.output === undefined) return undefined;
       return {
         ...(inputTotal === undefined ? {} : { prompt_tokens: inputTotal }),
         ...(usage.output === undefined ? {} : { completion_tokens: usage.output }),
         ...(total === undefined ? {} : { total_tokens: total }),
-        ...(usage.cacheRead === undefined && usage.cacheWrite === undefined ? {} : {
+        ...(cacheRead === undefined && usage.cacheWrite === undefined ? {} : {
           prompt_tokens_details: {
-            ...(usage.cacheRead === undefined ? {} : { cached_tokens: usage.cacheRead }),
+            ...(cacheRead === undefined ? {} : { cached_tokens: cacheRead }),
             ...(usage.cacheWrite === undefined ? {} : { cache_write_tokens: usage.cacheWrite }),
           },
         }),
@@ -201,17 +201,19 @@ export function createRequestDiagnostics(
   };
 }
 
-function totalInputTokens(protocol: RelayProtocol, usage: UsageCounts): number | undefined {
-  return protocol === 'Claude'
+// Validate the merged snapshot. A later chunk can supply or correct the input total.
+function inputUsage(protocol: RelayProtocol, usage: UsageCounts) {
+  const inputTotal = protocol === 'Claude'
     ? sumKnownCounts(usage.inputUncached, usage.cacheRead, usage.cacheWrite)
     : usage.inputTotal;
+  return { inputTotal, cacheRead: validCacheRead(inputTotal, usage.cacheRead) };
 }
 
 function formatUsage(protocol: RelayProtocol, usage: UsageCounts): string {
-  const inputTotal = totalInputTokens(protocol, usage);
+  const { inputTotal, cacheRead } = inputUsage(protocol, usage);
   const total = usage.total ?? sumKnownCounts(inputTotal, usage.output);
   const values: UsageCounts = { inputTotal, output: usage.output, total,
-    cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+    cacheRead, cacheWrite: usage.cacheWrite,
     ...(protocol === 'Claude' ? {
       inputUncached: usage.inputUncached, cacheWrite5m: usage.cacheWrite5m, cacheWrite1h: usage.cacheWrite1h,
     } : {

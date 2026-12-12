@@ -499,6 +499,23 @@ async function checkLiveRequestPaths(extension) {
       Responses: [1, 5, 4, 1, undefined],
     }, 'The dashboard must account for cache writes according to the wire protocol.');
 
+    relayControl.respond = (_entry, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(sseBody([{ type: 'response.completed', response: {
+        status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] }],
+        usage: { input_tokens: 100, output_tokens: 2, input_tokens_details: { cached_tokens: 120 } },
+      } }]));
+    };
+    try {
+      const parts = await collect(longModel, [vscode.LanguageModelChatMessage.User('Check cache accounting')]);
+      const usage = parts.find(part => part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage');
+      assert.deepEqual(JSON.parse(Buffer.from(usage.data).toString()), { prompt_tokens: 100, completion_tokens: 2, total_tokens: 102 });
+      const route = cacheStats.rows(5).find(row => row.protocol === 'Responses');
+      assert.deepEqual([route.requests, route.reportedReads, route.lastRequests[0].cacheRead], [2, 1, undefined]);
+    } finally {
+      relayControl.respond = undefined;
+    }
+
     assert.equal(requestTo('/v1/responses/input_tokens').length, 0, 'Generation must not trigger remote token counting.');
     const diagnosticModels = await provider.getTokenCountingModels(source.token);
     assert.deepEqual(diagnosticModels.map(model => model.id), [modelFor('mock-responses').id]);
@@ -709,6 +726,24 @@ async function checkReviewedToolBoundaries(provider, modelFor, recorded, control
     { type: 'content_block_stop', index: 1 },
   ];
   const cases = [
+    { label: 'Chat tool ID changes mid-call', model: 'mock-chat', tools: 0, fails: true, body: sseBody([
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { index: 0, id: 'call_a', function: { name: 'nested', arguments: '{"a":' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { index: 0, id: 'call_b', function: { arguments: '{"a":1}}' } },
+      ] }, finish_reason: 'tool_calls' }] },
+    ]) + 'data: [DONE]\n\n' },
+    { label: 'Responses changes response ID after a completed tool', model: 'mock-responses', tools: 0, fails: true,
+      body: sseBody([
+        { type: 'response.created', response: { id: 'resp_a' } },
+        { type: 'response.output_item.done', output_index: 0, item: { ...RESPONSES_TOOL, name: 'nested', arguments: '{"a":{"a":1}}' } },
+        { type: 'response.completed', response: { id: 'resp_b', status: 'completed' } },
+      ]) },
+    { label: 'Claude tool arguments missing the delta type', model: 'mock-claude', tools: 0, fails: true,
+      body: sseBody([...claudeEvents('{"a":{"a":1}}').map(event => event.type === 'content_block_delta'
+        ? { ...event, delta: { partial_json: event.delta.partial_json } } : event),
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' } }, { type: 'message_stop' }]) },
     { label: 'Chat duplicate tool IDs', model: 'mock-chat', tools: 0, fails: true, body: sseBody([
       { choices: [{ delta: { tool_calls: [0, 1].map(index => ({ index, id: 'repeated', type: 'function',
         function: { name: 'nested', arguments: '{}' } })) }, finish_reason: 'tool_calls' }] },
@@ -748,8 +783,10 @@ async function checkReviewedToolBoundaries(provider, modelFor, recorded, control
       };
       const pending = provider.provideLanguageModelChatResponse(modelFor(test.model),
         [vscode.LanguageModelChatMessage.User('Check tool boundaries')], { tools: [tool] }, { report: part => parts.push(part) }, token);
-      if (test.fails) await assert.rejects(pending, undefined, test.label);
-      else await pending;
+      if (test.fails) {
+        await assert.rejects(pending, undefined, test.label);
+        assert.ok(parts.every(part => !part.metadata?.weavenetProtocolReplay), `${test.label}: unexpected replay state`);
+      } else await pending;
       const calls = parts.filter(part => part instanceof vscode.LanguageModelToolCallPart);
       assert.equal(calls.length, test.tools, test.label);
       if (calls.length) assert.deepEqual(calls[0].input, { a: { a: 1 } }, test.label);

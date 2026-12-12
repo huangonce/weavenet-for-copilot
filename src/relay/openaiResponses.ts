@@ -36,6 +36,7 @@ export interface OpenAIResponsesRequestOptions {
 interface ResponsesStreamState {
   parts: number;
   started: boolean;
+  responseId?: string;
   output?: ResponsesStreamOutput;
   /** Which terminal event closed the stream: normal completion or truncation. */
   termination?: 'completed' | 'incomplete';
@@ -113,7 +114,7 @@ export async function processResponsesStream(
   const trace = callbacks.onResponsesSseTrace ? new ResponsesSseTraceCollector() : undefined;
   try {
     const terminal = await readSseStream(response, {
-      protocol: 'Responses', idleTimeoutMs, token, maxEventBytes, includeEventType: Boolean(trace),
+      protocol: 'Responses', idleTimeoutMs, token, maxEventBytes, includeEventType: true,
       onEventData: (data, eventType) => processResponsesSseData(data, callbacks, state, trace, eventType),
     });
     return { parts: state.parts, started: state.started, termination: state.termination, terminal };
@@ -145,6 +146,7 @@ function processResponsesSseData(
   if (state.termination) return true;
   if (!data) {
     trace?.record(eventType, undefined, 'empty-data');
+    rejectFailureEvent(eventType);
     return false;
   }
   let event: ResponsesStreamEvent;
@@ -155,6 +157,7 @@ function processResponsesSseData(
     throw error;
   }
   trace?.record(eventType, event);
+  validateStreamEvent(event, eventType, state);
   const output = state.output ??= new ResponsesStreamOutput(callbacks);
   output.consume(event);
   state.parts = output.parts;
@@ -172,7 +175,6 @@ function processResponsesSseData(
       // hit max_output_tokens). The partially generated output is still valid,
       // so it is reported as a terminal event rather than an error; the
       // termination value distinguishes truncation from normal completion.
-      if (event.response?.error) throw createRelayStreamError('Responses', event.response.error);
       const termination = responseTermination(event.response, event.type === 'response.incomplete' ? 'incomplete' : 'completed');
       if (termination === 'incomplete') reportIncompleteReason(event.response?.incomplete_details, callbacks);
       if (event.response?.usage) {
@@ -185,12 +187,46 @@ function processResponsesSseData(
       state.termination = termination;
       return true;
     }
-    case 'response.failed':
-      throw createRelayStreamError('Responses', event.response?.error ?? 'response failed');
-    case 'error':
-      throw createRelayStreamError('Responses', event.error ?? 'relay stream error');
     default:
       return false;
+  }
+}
+
+function rejectFailureEvent(type: string | undefined): void {
+  if (type === 'error') throw createRelayStreamError('Responses', 'relay stream error');
+  if (type === 'response.failed' || type === 'response.cancelled') {
+    throw createRelayStreamError('Responses', 'response failed or was cancelled');
+  }
+}
+
+function validateStreamEvent(event: ResponsesStreamEvent, eventType: string | undefined, state: ResponsesStreamState): void {
+  if (!event || typeof event !== 'object' || Array.isArray(event)) {
+    throw createRelayStreamError('Responses', 'invalid stream event');
+  }
+  if (event.error != null) throw createRelayStreamError('Responses', event.error);
+  if (event.response !== undefined) validateResponseEnvelope(event.response);
+  rejectFailureEvent(eventType);
+  rejectFailureEvent(event.type);
+  if (event.type !== 'response.completed' && event.type !== 'response.incomplete'
+    && (event.response?.status === 'failed' || event.response?.status === 'cancelled')) {
+    throw createRelayStreamError('Responses', 'response failed or was cancelled');
+  }
+  // Relays may omit IDs on some frames. Every explicit ID must identify the same response.
+  for (const id of [event.response_id, event.response?.id]) {
+    if (id === undefined) continue;
+    if (typeof id !== 'string' || !id.trim() || (state.responseId !== undefined && id !== state.responseId)) {
+      throw createRelayStreamError('Responses', 'invalid or inconsistent response ID');
+    }
+    state.responseId = id;
+  }
+}
+
+function validateResponseEnvelope(payload: ResponsesFullResponse, requireOutput = false): void {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw createRelayStreamError('Responses', 'invalid response envelope');
+  if (payload.error != null) throw createRelayStreamError('Responses', payload.error);
+  if ((payload.output !== undefined || requireOutput)
+    && (!Array.isArray(payload.output) || payload.output.some(item => !item || typeof item.type !== 'string' || !item.type.trim()))) {
+    throw createRelayStreamError('Responses', 'invalid response envelope');
   }
 }
 
@@ -262,13 +298,8 @@ export async function processResponsesFullResponse(
   } catch {
     throw createRelayStreamError('Responses', 'received malformed JSON from the relay');
   }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw createRelayStreamError('Responses', 'invalid response envelope');
-  if (payload.error) throw createRelayStreamError('Responses', payload.error);
+  validateResponseEnvelope(payload, allowEmptyOutput);
   const termination = responseTermination(payload);
-  if ((payload.output !== undefined || allowEmptyOutput)
-    && (!Array.isArray(payload.output) || payload.output.some(item => !item || typeof item.type !== 'string'))) {
-    throw createRelayStreamError('Responses', 'invalid response envelope');
-  }
   if (allowEmptyOutput && payload.object !== undefined && payload.object !== 'response') {
     throw createRelayStreamError('Responses', 'invalid response envelope');
   }

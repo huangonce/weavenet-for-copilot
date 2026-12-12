@@ -14,6 +14,7 @@ import {
   toClaudeThinking,
 } from '../../src/copilot/helpers';
 import { WeaveNetChatProvider } from '../../src/copilot/provider';
+import { compareInputTokens } from '../../src/commands/connectionCommands';
 import { cacheStats } from '../../src/copilot/cacheStats';
 import { namespacedPickerId } from '../../src/copilot/modelBindingRegistry';
 import { catalogArtifactRevision } from '../../src/copilot/catalogIdentity';
@@ -107,6 +108,79 @@ function keyFor(profileId: string): string {
 }
 
 describe('tool history across catalog changes', () => {
+  it('retires legacy ambiguous ids for saved vision and count selections, keeping ordinary ids usable', async () => {
+    const profile: ConnectionProfile = { ...WORK_PROFILE, apiType: 'responses', models: [
+      { id: 'm::responses', imageInput: true, openai: { tokenCounting: true } },
+      { id: 'm', imageInput: true, openai: { tokenCounting: true } },
+      { id: 'm', apiType: 'chat-completions' },
+      { id: 'ordinary' },
+    ] };
+    const { provider } = providerFixture({ profiles: [profile], keys: { [WORK_ID]: 'fixture' },
+      configValues: { modelMetadataEnabled: false } });
+    vi.spyOn(RelayClient.prototype, 'listModels').mockResolvedValue({ data: [] });
+    const post = vi.spyOn(globalThis, 'fetch');
+    const source = new vscode.CancellationTokenSource();
+    try {
+      const models = await provider.provideLanguageModelChatInformation({ silent: false }, source.token);
+      const legacy = namespacedPickerId(WORK_ID, 'm::responses');
+      const variant = models.find(entry => entry.id === `${namespacedPickerId(WORK_ID, 'm')}::responses`)!;
+      expect(variant.version).toBe('m');
+      expect(models.map(model => model.id)).toContain(namespacedPickerId(WORK_ID, 'ordinary'));
+      expect(models.map(model => model.id)).not.toContain(legacy);
+      expect(provider.isSafeVisionProxyCandidate({ id: legacy, vendor: 'weavenet' } as never)).toBe(false);
+      await expect(provider.compareInputTokenCount(legacy, 'sample', source.token)).rejects.toThrow();
+      await expect(provider.compareInputTokenCount(variant.id, 'sample', source.token, 'm::responses')).rejects.toMatchObject({ code: 'NotFound' });
+      await expect(provider.provideLanguageModelChatResponse({ ...variant, version: 'm::responses' },
+        [vscode.LanguageModelChatMessage.User('test')], { toolMode: vscode.LanguageModelChatToolMode.Auto },
+        { report() {} }, source.token)).rejects.toThrow();
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      source.dispose();
+    }
+  });
+
+  it.each(['chat', 'token command', 'token id'] as const)('rejects a picker suffix rebound to another upstream before any POST: %s', async operation => {
+    const literal = { id: 'm::responses', openai: { tokenCounting: true } };
+    const profile: ConnectionProfile = { ...WORK_PROFILE, apiType: 'responses', models: [literal] };
+    const { provider, setProfiles } = providerFixture({ profiles: [profile], keys: { [WORK_ID]: 'fixture' },
+      configValues: { modelMetadataEnabled: false } });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+      Response.json(String(input).endsWith('/models') ? { data: [] } : {
+        input_tokens: 2, status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      }));
+    const source = new vscode.CancellationTokenSource();
+    const [old] = await provider.getTokenCountingModels(source.token);
+    expect(old.version).toBe(literal.id);
+    const refresh = async () => {
+      setProfiles([{ ...profile, models: [
+        literal, { id: 'm', openai: { tokenCounting: true } }, { id: 'm', apiType: 'chat-completions' },
+      ] }]);
+      await provider.refreshModels('invalidate');
+    };
+    try {
+      if (operation === 'token command') {
+        vi.spyOn(vscode.window, 'showQuickPick').mockImplementation(async items => (await items)[0] as never);
+        vi.spyOn(vscode.window, 'showInputBox').mockImplementation(async () => {
+          await refresh();
+          return 'sample';
+        });
+        const error = vi.spyOn(vscode.window, 'showErrorMessage');
+        await compareInputTokens(provider);
+        expect(error).toHaveBeenCalledOnce();
+      } else {
+        await refresh();
+        const request = operation === 'chat'
+          ? provider.provideLanguageModelChatResponse(old, [vscode.LanguageModelChatMessage.User('test')],
+            { toolMode: vscode.LanguageModelChatToolMode.Auto }, { report() {} }, source.token)
+          : provider.compareInputTokenCount(old.id, 'sample', source.token);
+        await expect(request).rejects.toThrow();
+      }
+      expect(fetch.mock.calls.filter(([, request]) => request?.method === 'POST')).toHaveLength(0);
+    } finally {
+      source.dispose();
+    }
+  });
+
   it('keeps usage with its upstream model when adding a second protocol changes picker suffixes', async () => {
     const profile: ConnectionProfile = { ...WORK_PROFILE, apiType: 'responses', models: [{ id: 'm' }, { id: 'm::responses' }] };
     const { provider, setProfiles } = providerFixture({ profiles: [profile], keys: { [WORK_ID]: 'fixture' },
@@ -117,10 +191,10 @@ describe('tool history across catalog changes', () => {
         status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
       }));
     const source = new vscode.CancellationTokenSource();
-    const send = async (suffix: string) => {
+    const send = async (upstreamId: string) => {
       const models = await provider.provideLanguageModelChatInformation({ silent: false }, source.token);
-      const model = models.find(entry => entry.id === namespacedPickerId(WORK_ID, suffix));
-      expect.assert(model, `Missing picker entry for ${suffix}`);
+      const model = models.find(entry => entry.version === upstreamId && !entry.id.endsWith('chat-completions'));
+      expect.assert(model, `Missing picker entry for ${upstreamId}`);
       await provider.provideLanguageModelChatResponse(model, [vscode.LanguageModelChatMessage.User('test')],
         { toolMode: vscode.LanguageModelChatToolMode.Auto }, { report() {} }, source.token);
     };
@@ -129,7 +203,7 @@ describe('tool history across catalog changes', () => {
       await send('m::responses');
       setProfiles([{ ...profile, models: [{ id: 'm' }, { id: 'm', apiType: 'chat-completions' }] }]);
       await provider.refreshModels('invalidate');
-      await send('m::responses');
+      await send('m');
       const [original, literal, renamed] = stats.mock.calls.map(([id]) => id);
       expect(original).toBeDefined();
       expect(renamed).toBe(original);

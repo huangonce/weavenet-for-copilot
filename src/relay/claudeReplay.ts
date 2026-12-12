@@ -42,6 +42,10 @@ export class ClaudeReplayCollector {
         this.blocks.set(index, block);
       }
       if (!block) return;
+      if ((delta.type === 'text_delta' && block.type !== 'text')
+        || ((delta.type === 'thinking_delta' || delta.type === 'signature_delta') && block.type !== 'thinking')) {
+        throw new Error('Claude sent a delta for a different content block type.');
+      }
       if (delta.type === 'text_delta' && delta.text !== undefined) {
         this.budget.reserve(delta.text);
         block.text = (block.text ?? '') + delta.text;
@@ -64,7 +68,7 @@ export class ClaudeReplayCollector {
       // Preserve visible text without interpreting incomplete protocol state.
       if (discardIncomplete && block.type !== 'text') continue;
       if (block.type === 'thinking') {
-        if (typeof block.thinking !== 'string' || typeof block.signature !== 'string' || !block.signature) {
+        if (typeof block.thinking !== 'string' || typeof block.signature !== 'string' || !block.signature.trim()) {
           throw new Error('Claude thinking ended without its signature; the response cannot be replayed safely.');
         }
         result.push({ type: 'thinking', thinking: block.thinking, signature: block.signature });

@@ -184,6 +184,8 @@ describe('Claude tool completion integrity', () => {
     const orphan = { ...delta('{"q":"private"}'), index: 1 };
     const textStart = { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } };
     const secondStop = { ...stop, index: 1 };
+    const thinkingStart = { ...textStart, content_block: { type: 'thinking', thinking: '', signature: 'sig' } };
+    const signature = { type: 'content_block_delta', index: 1, delta: { type: 'signature_delta', signature: 'private' } };
     it.each([
       { name: 'orphan index', events: [start, orphan, secondStop, stop] },
       { name: 'input on text block', events: [start, textStart, orphan, secondStop, stop] },
@@ -194,6 +196,19 @@ describe('Claude tool completion integrity', () => {
       { name: 'missing input', events: [start, { ...delta(''), delta: { type: 'input_json_delta' } }, stop] },
       { name: 'text delta on tool', events: [start, { ...delta(''), delta: { type: 'text_delta', text: 'private' } }, stop] },
       { name: 'reusing open tool as text', events: [start, { ...textStart, index: 0 }, stop] },
+      { name: 'tool arguments without a delta type', events: [start, { ...delta(''), delta: { partial_json: '{"q":"private"}' } }, stop] },
+      { name: 'tool arguments with unknown type', events: [start, { ...delta(''), delta: { type: 'future', partial_json: '{}' } }, stop] },
+      { name: 'missing tool delta object', events: [start, { type: 'content_block_delta', index: 0 }, stop] },
+      { name: 'mixed tool and text fields', events: [start, { ...delta(''), delta: { ...delta('{}').delta, text: 'private' } }, stop] },
+      { name: 'unindexed tool start', events: [{ type: start.type, content_block: start.content_block }, stop] },
+      { name: 'unindexed stop', events: [start, delta('{}'), { type: stop.type }] },
+      { name: 'stop for unknown block', events: [start, secondStop, stop] },
+      { name: 'tool after stop reason', events: [reason('tool_use'), start, delta('{}'), stop] },
+      { name: 'arguments after stop reason', events: [start, reason('tool_use'), delta('{}'), stop] },
+      { name: 'thinking on text', events: [textStart, { ...signature, delta: { type: 'thinking_delta', thinking: 'private' } }, secondStop] },
+      { name: 'signature on text', events: [textStart, signature, secondStop] },
+      { name: 'text on thinking', events: [thinkingStart, { ...signature, delta: { type: 'text_delta', text: 'private' } }, secondStop] },
+      { name: 'empty signature', events: [{ ...thinkingStart, content_block: { type: 'thinking', thinking: '', signature: ' ' } }, secondStop] },
     ])('rejects $name before releasing any calls or replay', async ({ events }) => {
       const onClaudeAssistantContent = vi.fn();
       const cb = { ...callbacks(), onClaudeAssistantContent: replay ? onClaudeAssistantContent : undefined };
@@ -201,7 +216,7 @@ describe('Claude tool completion integrity', () => {
       const result = processClaudeStream(response([
         valid, { ...stop, index: 2 }, ...events, reason('tool_use'), { type: 'message_stop' },
       ]), cb, 1_000);
-      await expect(result).rejects.toThrow(/tool|repeated a content block/);
+      await expect(result).rejects.toThrow(/tool|block|signature|delta|stop reason/);
       expect(cb.onToolCall).not.toHaveBeenCalled();
       expect(onClaudeAssistantContent).not.toHaveBeenCalled();
       expect(cb.onContent).not.toHaveBeenCalled();
@@ -245,6 +260,15 @@ describe('Claude tool completion integrity', () => {
         { ...start.content_block, input: { a: { x: 1 } } }, middle, { ...second.content_block, input: { b: [2, 3] } },
       ]);
     });
+  });
+
+  it('rejects a signed thinking block left open at end_turn before publishing replay', async () => {
+    const cb = { ...callbacks(), onClaudeAssistantContent: vi.fn() };
+    await expect(processClaudeStream(response([
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: 'partial', signature: 'sig' } },
+      reason('end_turn'), { type: 'message_stop' },
+    ]), cb, 1_000)).rejects.toThrow(/incomplete content block/);
+    expect(cb.onClaudeAssistantContent).not.toHaveBeenCalled();
   });
 
   it.each(['message_stop', '[DONE]'])('requires an explicit tool_use stop reason before %s publishes tools', async terminal => {

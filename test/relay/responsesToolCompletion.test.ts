@@ -15,15 +15,76 @@ const itemDone = (changes: Partial<ResponsesOutputItemFunctionCall> = {}): Respo
 });
 const completed: ResponsesStreamEvent = { type: 'response.completed', response: { status: 'completed', output: [item] } };
 
-function fixture(events: ResponsesStreamEvent[]) {
+function fixture(events: readonly unknown[]) {
   const callbacks = { onContent: vi.fn(), onReasoning: vi.fn(), onToolCall: vi.fn(),
-    onResponsesOutputItems: vi.fn() } satisfies StreamCallbacks;
+    onResponsesOutputItems: vi.fn(), onResponsesMetadata: vi.fn() } satisfies StreamCallbacks;
   const response = new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
     { headers: { 'content-type': 'text/event-stream' } });
   return { callbacks, result: () => processResponsesStream(response, callbacks, 1_000) };
 }
 
 describe('Responses function-call completion', () => {
+  it.each([
+    { label: 'arguments.done changes tool name', events: [added, { ...argumentsDone(), name: 'write' }, completed] },
+    { label: 'early arguments.done disagrees with item', events: [{ ...argumentsDone(), name: 'write' }, itemDone(), completed] },
+    { label: 'message replaces a tool', events: [itemDone(),
+      { type: 'response.output_text.done', output_index: 0, item_id: item.id, text: 'answer' }, completed] },
+    { label: 'terminal changes response ID', events: [{ type: 'response.created', response: { id: 'resp_a' } },
+      itemDone(), { type: 'response.completed', response: { id: 'resp_b' } }] },
+    { label: 'middle frame changes response ID', events: [{ ...added, response_id: 'resp_a' },
+      { ...argumentsDone(), response_id: 'resp_b' }, { ...completed, response_id: 'resp_a' }] },
+    { label: 'IDs disagree within a frame', events: [itemDone(),
+      { type: 'response.completed', response_id: 'resp_a', response: { id: 'resp_b' } }] },
+    { label: 'bare error', events: [itemDone(), { error: { message: 'failed' } }, completed] },
+    { label: 'terminal error', events: [itemDone(), { ...completed, error: { message: 'failed' } }] },
+    { label: 'early nested error', events: [itemDone(),
+      { type: 'response.in_progress', response: { error: { message: 'failed' } } }, completed] },
+    { label: 'failed response disguised as progress', events: [itemDone(),
+      { type: 'response.in_progress', response: { status: 'failed' } }, completed] },
+    { label: 'cancelled before completion', events: [itemDone(), { type: 'response.cancelled' }, completed] },
+  ])('withholds both replay and tools on $label', async ({ events }) => {
+    const { callbacks, result } = fixture(events);
+    await expect(result()).rejects.toMatchObject({ name: 'RelayStreamError' });
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesMetadata).not.toHaveBeenCalled();
+  });
+
+  it.each(['error', 'response.failed', 'response.cancelled'])('honors a failure in the SSE event field alone: %s', async type => {
+    const { callbacks } = fixture([]);
+    const response = new Response([
+      `data: ${JSON.stringify(itemDone())}\n\n`,
+      `event: ${type}\ndata: ${type === 'error' ? '' : '{}'}\n\n`,
+      `data: ${JSON.stringify(completed)}\n\n`,
+    ].join(''));
+    await expect(processResponsesStream(response, callbacks, 1_000)).rejects.toMatchObject({ name: 'RelayStreamError' });
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it.each([null, [], 'unexpected', { output: {} }, { output: null }, { output: [item, {}] }, { output: [item, null] }]
+    .map(response => ({ response })))(
+    'rejects malformed response envelopes before publishing tools in SSE and JSON: $response', async ({ response }) => {
+      const { callbacks, result } = fixture([itemDone(), { type: 'response.completed', response }]);
+      await expect(result()).rejects.toThrow('invalid response envelope');
+      await expect(processResponsesFullResponse(new Response(JSON.stringify(response)), callbacks))
+        .rejects.toThrow('invalid response envelope');
+      expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+      expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    });
+
+  it('accepts consistent IDs across sparse frames and matching argument names', async () => {
+    const { callbacks, result } = fixture([
+      { type: 'response.created', response: { id: 'resp_a', error: null } },
+      { ...added, event_id: 'event_1', response_id: 'resp_a' },
+      { ...argumentsDone(), event_id: 'event_2', name: item.name },
+      { type: 'response.completed', response_id: 'resp_a', response: { id: 'resp_a', output: [] }, error: null },
+    ]);
+    await expect(result()).resolves.toMatchObject({ parts: 1, terminal: true });
+    expect(callbacks.onToolCall).toHaveBeenCalledOnce();
+    expect(callbacks.onResponsesOutputItems).toHaveBeenCalledExactlyOnceWith([{ ...item, status: 'completed' }]);
+  });
+
   it('publishes exactly once when the line parser is given repeated terminal events', () => {
     const { callbacks } = fixture([]);
     const state = { parts: 0, started: false };

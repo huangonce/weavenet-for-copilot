@@ -57,11 +57,15 @@ function count(value: number | undefined): number | undefined {
   return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+export function validCacheRead(inputTotal: number | undefined, value: number | undefined): number | undefined {
+  const read = count(value);
+  return inputTotal !== undefined && read !== undefined && read > inputTotal ? undefined : read;
+}
+
 function normalizeUsage(protocol: RelayProtocol, usage: CacheUsage): CacheRequest {
   const inputTotal = count(usage.inputTotal);
   const cacheWrite = count(usage.cacheWrite);
-  const read = count(usage.cacheRead);
-  const cacheRead = inputTotal !== undefined && read !== undefined && read > inputTotal ? undefined : read;
+  const cacheRead = validCacheRead(inputTotal, usage.cacheRead);
   // Claude adds creation tokens to its normalized total. Chat and Responses
   // write details can overlap the uncached input, so do not deduct them again.
   let uncached = protocol === 'Claude' ? count(usage.inputUncached) : undefined;

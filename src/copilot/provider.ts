@@ -184,10 +184,15 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     });
   }
 
-  async compareInputTokenCount(modelId: string, text: string, token: vscode.CancellationToken): Promise<{ localEstimate: number; serverCount: number }> {
+  async compareInputTokenCount(
+    modelId: string, text: string, token: vscode.CancellationToken, selectedVersion?: string,
+  ): Promise<{ localEstimate: number; serverCount: number }> {
     if (token.isCancellationRequested) throw new vscode.CancellationError();
     const binding = this.bindingRegistry.get(modelId);
     if (!binding) throw new vscode.LanguageModelError(t('Unknown WeaveNet model route: {0}', modelId));
+    if (selectedVersion !== undefined && selectedVersion !== binding.model.upstreamId) {
+      throw vscode.LanguageModelError.NotFound(t('This model connection changed. Refresh models and select it again.'));
+    }
     if (binding.model.apiType !== 'responses' || binding.model.openai?.tokenCounting !== true) {
       throw new vscode.LanguageModelError(t('This model does not declare Responses input token counting support.'));
     }
@@ -298,6 +303,9 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     const binding = this.bindingRegistry.get(model.id);
     if (!binding) {
       throw new vscode.LanguageModelError(t('Unknown WeaveNet model route: {0}', model.id));
+    }
+    if (model.version !== binding.model.upstreamId) {
+      throw vscode.LanguageModelError.NotFound(t('This model connection changed. Refresh models and select it again.'));
     }
     const credential = this.runtimeManager.getRuntime(binding.profileId)?.credentialRevision;
     const currentProfile = this.assertModelConnectionCurrent(binding, credential, token);

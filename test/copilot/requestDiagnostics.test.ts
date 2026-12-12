@@ -15,6 +15,29 @@ function diagnostics(protocol: RelayProtocol) {
 }
 
 describe('host usage payloads', () => {
+  it.each(['OpenAI', 'Responses'] as const)('rejects impossible %s cache counts consistently after merging chunks', protocol => {
+    const { current, summaries } = diagnostics(protocol);
+    current.onOpenAIUsage({ prompt_tokens_details: { cached_tokens: 120, cache_write_tokens: 6 } });
+    expect(current.getCacheUsage().cacheRead).toBe(120);
+    current.onOpenAIUsage({ prompt_tokens: 100, completion_tokens: 7 });
+    current.complete();
+    expect(current.getCacheUsage()).toEqual({ inputTotal: 100, cacheWrite: 6 });
+    expect(current.getUsage()).toEqual({
+      prompt_tokens: 100, completion_tokens: 7, total_tokens: 107,
+      prompt_tokens_details: { cache_write_tokens: 6 },
+    });
+    expect(summaries()[0]).toContain('cacheRead:n/a,cacheWrite:6');
+  });
+
+  it('accepts a corrected total after an earlier inconsistent cache report', () => {
+    const { current } = diagnostics('Responses');
+    current.onOpenAIUsage({ prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 120 } });
+    expect(current.getUsage()).toEqual({ prompt_tokens: 100 });
+    current.onOpenAIUsage({ prompt_tokens: 120 });
+    expect(current.getUsage()?.prompt_tokens_details?.cached_tokens).toBe(120);
+    expect(current.getCacheUsage().cacheRead).toBe(120);
+  });
+
   it('keeps diagnostic categories separate from actual token counts and ignores late updates', () => {
     const { current } = diagnostics('Responses');
     current.setCacheDiagnostic('private-upstream-detail');

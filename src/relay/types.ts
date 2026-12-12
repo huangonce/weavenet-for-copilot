@@ -199,6 +199,7 @@ export interface StreamChunk {
     request_id?: string;
   };
   choices?: Array<{
+    index?: number;
     delta?: {
       content?: string | null;
       refusal?: string | null;
@@ -365,6 +366,7 @@ export interface ResponsesStreamEvent {
   text?: string;
   refusal?: string;
   part?: ResponsesMessageOutputContentPart;
+  name?: string;
   /** Complete arguments for function_call_arguments.done events. */
   arguments?: string;
   item?: ResponsesOutputItem;

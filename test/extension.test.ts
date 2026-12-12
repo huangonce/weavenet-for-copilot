@@ -73,7 +73,7 @@ function providerFixture(overrides: Record<string, unknown> = {}) {
     logMetadata: vi.fn(),
     refreshModels: vi.fn().mockResolvedValue(undefined),
     refreshConnection: vi.fn().mockResolvedValue(undefined),
-    getTokenCountingModels: vi.fn().mockResolvedValue([{ id: 'model', name: 'Sample model', detail: 'Relay' }]),
+    getTokenCountingModels: vi.fn().mockResolvedValue([{ id: 'model', version: 'upstream-id', name: 'Sample model', detail: 'Relay' }]),
     compareInputTokenCount: vi.fn().mockResolvedValue({ localEstimate: 7, serverCount: 9 }),
     isSafeVisionProxyCandidate: vi.fn().mockReturnValue(true),
     ...overrides,
@@ -94,7 +94,7 @@ describe('manual input token comparison', () => {
     const message = vi.spyOn(vscode.window, 'showInformationMessage');
     const provider = providerFixture();
     await compareInputTokens(provider);
-    expect(provider.compareInputTokenCount).toHaveBeenCalledWith('model', 'sample text', expect.any(Object));
+    expect(provider.compareInputTokenCount).toHaveBeenCalledWith('model', 'sample text', expect.any(Object), 'upstream-id');
     expect(message).toHaveBeenCalledWith(expect.stringContaining('local estimate 7, Relay input count 9'));
     expect(provider.refreshModels).not.toHaveBeenCalled();
   });
