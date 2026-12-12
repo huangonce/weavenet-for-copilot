@@ -18,6 +18,12 @@ type AuthProfile = Pick<ConnectionProfile, 'id' | 'name' | 'baseUrl'>;
 // also prevents older extension hosts from treating the envelope as an HTTP key.
 const BOUND_KEY_PREFIX = 'weavenet-key:v1\n';
 
+// Old hosts can still overwrite the UUID slot with a bare key. Once this
+// profile was bound, never infer a destination for an unbound replacement.
+function bindingMarker(profileId: string): string {
+  return `${RELAY_API_KEY_SECRET}.bound.v1.${profileId}`;
+}
+
 function encodeCredential(profile: AuthProfile, key: string): string {
   const baseUrl = normalizeRelayBaseUrl(profile.baseUrl);
   if (!baseUrl) throw new Error('Invalid Relay base URL.');
@@ -52,6 +58,7 @@ export class AuthManager {
     }
     // Old UUID keys can be read during catalog migration before the regular
     // activation migration has persisted their original destination.
+    if (await this.secrets.get(bindingMarker(profile.id)) !== undefined) return undefined;
     if (!this.legacyEndpoints.has(profile.id)) this.legacyEndpoints.set(profile.id, baseUrl);
     return this.legacyEndpoints.get(profile.id) === baseUrl ? value.trim() || undefined : undefined;
   }
@@ -84,16 +91,18 @@ export class AuthManager {
   }
 
   async storeApiKey(profile: AuthProfile, apiKey: string): Promise<void> {
-    await this.secrets.store(profileSecretKey(profile.id), encodeCredential(profile, apiKey));
+    const value = encodeCredential(profile, apiKey);
+    await this.secrets.store(bindingMarker(profile.id), '1');
+    await this.secrets.store(profileSecretKey(profile.id), value);
   }
 
   async clearProfileApiKey(profile: AuthProfile): Promise<void> {
-    await this.deleteSecretKeys([profileSecretKey(profile.id), legacyProfileSecretKey(profile.name)]);
+    await this.deleteSecretKeys([profileSecretKey(profile.id), legacyProfileSecretKey(profile.name), bindingMarker(profile.id)]);
   }
 
   async clearAllRelayApiKeys(profiles: readonly AuthProfile[], includeGlobalLegacyKeys = true): Promise<void> {
     await this.deleteSecretKeys([
-      ...profiles.flatMap((profile) => [profileSecretKey(profile.id), legacyProfileSecretKey(profile.name)]),
+      ...profiles.flatMap(profile => [profileSecretKey(profile.id), legacyProfileSecretKey(profile.name), bindingMarker(profile.id)]),
       ...(includeGlobalLegacyKeys ? [
         RELAY_API_KEY_SECRET,
         OPENAI_API_KEY_SECRET,
@@ -115,12 +124,17 @@ export class AuthManager {
   private async migrateProfileApiKey(profile: AuthProfile): Promise<void> {
     const targetKey = profileSecretKey(profile.id);
     const sourceKey = legacyProfileSecretKey(profile.name);
-    const [target, source] = await Promise.all([this.secrets.get(targetKey), this.secrets.get(sourceKey)]);
+    const marker = bindingMarker(profile.id);
+    const [target, source, bound] = await Promise.all([this.secrets.get(targetKey), this.secrets.get(sourceKey), this.secrets.get(marker)]);
+    if (bound !== undefined && !target?.startsWith(BOUND_KEY_PREFIX)) return;
     if (target !== undefined) {
-      if (!target.startsWith(BOUND_KEY_PREFIX) && target.trim()
+      if (target.startsWith(BOUND_KEY_PREFIX)) {
+        if (bound === undefined) await this.secrets.store(marker, '1');
+      } else if (target.trim()
         && this.legacyEndpoints.get(profile.id) === normalizeRelayBaseUrl(profile.baseUrl)
         && await this.secrets.get(targetKey) === target) {
-        await this.storeApiKey(profile, target);
+        await this.secrets.store(targetKey, encodeCredential(profile, target));
+        await this.secrets.store(marker, '1');
       }
       // The id-keyed secret is already in place, so any leftover legacy entry is
       // dead weight that must not stay resolvable per name.
@@ -129,29 +143,33 @@ export class AuthManager {
     }
     if (!source?.trim()) return;
     const credential = encodeCredential(profile, source);
+    if (await this.secrets.get(targetKey) !== undefined || await this.secrets.get(sourceKey) !== source) return;
     try {
       await this.secrets.store(targetKey, credential);
-      if (await this.secrets.get(targetKey) !== credential) throw new Error('Could not verify the migrated API key.');
-      await this.secrets.delete(sourceKey);
+      if (await this.secrets.get(targetKey) !== credential) return;
+      if (await this.secrets.get(sourceKey) === source) await this.secrets.delete(sourceKey);
     } catch {
-      await restoreSecret(this.secrets, targetKey, target);
-      // Keep the legacy source so a later activation can retry the migration;
-      // the runtime itself never falls back to it.
-      await restoreSecret(this.secrets, sourceKey, source);
+      if (await this.secrets.get(targetKey) === credential) await this.secrets.delete(targetKey);
+      if (await this.secrets.get(sourceKey) === undefined) await this.secrets.store(sourceKey, source);
+      return;
     }
+    await this.secrets.store(marker, '1');
   }
 
   private async deleteSecretKeys(keys: readonly string[]): Promise<void> {
-    const uniqueKeys = [...new Set(keys)];
-    const existing = await Promise.all(uniqueKeys.map(async (key) => ({ key, value: await this.secrets.get(key) })));
-    const snapshots = existing.filter((entry): entry is { key: string; value: string } => entry.value !== undefined);
+    const deleted: { key: string; value: string }[] = [];
     try {
-      for (const key of uniqueKeys) {
+      for (const key of new Set(keys)) {
+        const value = await this.secrets.get(key);
+        if (value === undefined) continue;
         await this.secrets.delete(key);
+        deleted.push({ key, value });
       }
     } catch (error) {
-      for (const { key, value } of snapshots) {
-        await Promise.resolve(this.secrets.store(key, value)).catch(() => undefined);
+      for (const { key, value } of deleted.reverse()) {
+        try {
+          if (await this.secrets.get(key) === undefined) await this.secrets.store(key, value);
+        } catch { /* Surface the original clear error. */ }
       }
       throw error;
     }
@@ -181,14 +199,6 @@ export function profileSecretKey(profileId: string): string {
 
 function legacyProfileSecretKey(profileName: string): string {
   return `${RELAY_API_KEY_SECRET}.profile.${encodeURIComponent(profileName)}`;
-}
-
-async function restoreSecret(secrets: vscode.SecretStorage, key: string, value: string | undefined): Promise<void> {
-  if (value === undefined) {
-    await secrets.delete(key);
-  } else {
-    await secrets.store(key, value);
-  }
 }
 
 function newCatalogArtifactPepper(): string {

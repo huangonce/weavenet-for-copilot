@@ -24,6 +24,31 @@ function fixture(events: ResponsesStreamEvent[]) {
 }
 
 describe('Responses function-call completion', () => {
+  it.each([undefined, 'completed'] as const)('rejects SSE completion with incomplete_details and status %s', async status => {
+    const { callbacks, result } = fixture([itemDone(), { type: 'response.completed', response: {
+      status, incomplete_details: { reason: 'max_output_tokens' }, output: [item],
+    } }]);
+    await expect(result()).rejects.toThrow('completion conflicts with incomplete_details');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it('rejects explicitly completed JSON with incomplete_details before releasing tools', async () => {
+    const { callbacks } = fixture([]);
+    const response = new Response(JSON.stringify({ status: 'completed', incomplete_details: { reason: 'private-text' }, output: [item] }));
+    await expect(processResponsesFullResponse(response, callbacks)).rejects.toThrow('completion conflicts with incomplete_details');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null])('keeps missing status compatible with incomplete_details=%s', async details => {
+    const payload = { incomplete_details: details, output: [item] };
+    const { callbacks, result } = fixture([{ type: 'response.completed', response: payload }]);
+    await expect(result()).resolves.toMatchObject({ terminal: true, termination: 'completed' });
+    await expect(processResponsesFullResponse(new Response(JSON.stringify(payload)), callbacks)).resolves.toBe('completed');
+    expect(callbacks.onToolCall).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['queued', 'unexpected', 'in_progress', 'cancelled', 'failed', null])(
     'rejects JSON status %j before publishing a tool or replay state', async status => {
       const { callbacks } = fixture([]);

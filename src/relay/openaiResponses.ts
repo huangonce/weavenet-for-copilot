@@ -237,11 +237,8 @@ function processResponsesSseData(
       // hit max_output_tokens). The partially generated output is still valid,
       // so it is reported as a terminal event rather than an error; the
       // termination value distinguishes truncation from normal completion.
-      const termination = event.type === 'response.incomplete' ? 'incomplete' : 'completed';
       if (event.response?.error) throw createRelayStreamError('Responses', event.response.error);
-      if (event.response?.status !== undefined && event.response.status !== termination) {
-        throw createRelayStreamError('Responses', 'terminal event and response status disagree');
-      }
+      const termination = responseTermination(event.response, event.type === 'response.incomplete' ? 'incomplete' : 'completed');
       if (termination === 'incomplete') {
         reportIncompleteReason(event.response?.incomplete_details, callbacks);
       } else {
@@ -294,6 +291,29 @@ function processResponsesSseData(
   }
 }
 
+function responseTermination(
+  response: ResponsesFullResponse | undefined,
+  eventStatus?: 'completed' | 'incomplete',
+): 'completed' | 'incomplete' {
+  const status = response?.status;
+  if (eventStatus && status !== undefined && status !== eventStatus) {
+    throw createRelayStreamError('Responses', 'terminal event and response status disagree');
+  }
+  if (status === 'failed') throw createRelayStreamError('Responses', 'response failed');
+  if (status !== undefined && status !== 'completed' && status !== 'incomplete') {
+    throw createIncompleteStreamError('Responses', 'missing-terminal-event');
+  }
+  // Relays can omit the JSON status. A non-null truncation record still
+  // prevents tool execution, even when an explicit completion contradicts it.
+  if (response?.incomplete_details != null) {
+    if ((eventStatus ?? status) === 'completed') {
+      throw createRelayStreamError('Responses', 'completion conflicts with incomplete_details');
+    }
+    return 'incomplete';
+  }
+  return eventStatus ?? status ?? 'completed';
+}
+
 /** Only protocol constants may reach diagnostics or a user-facing error. */
 function reportIncompleteReason(details: ResponsesFullResponse['incomplete_details'], callbacks: StreamCallbacks): void {
   const reason = details?.reason;
@@ -341,12 +361,7 @@ export async function processResponsesFullResponse(
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw createRelayStreamError('Responses', 'invalid response envelope');
   if (payload.error) throw createRelayStreamError('Responses', payload.error);
-  if (payload.status === 'failed') throw createRelayStreamError('Responses', 'response failed');
-  // Some compatible relays omit status. An explicit nonterminal or unknown
-  // value must never make an item executable, even if it includes arguments.
-  if (payload.status !== undefined && payload.status !== 'completed' && payload.status !== 'incomplete') {
-    throw createIncompleteStreamError('Responses', 'missing-terminal-event');
-  }
+  const termination = responseTermination(payload);
   if ((payload.output !== undefined || allowEmptyOutput)
     && (!Array.isArray(payload.output) || payload.output.some(item => !item || typeof item.type !== 'string'))) {
     throw createRelayStreamError('Responses', 'invalid response envelope');
@@ -354,11 +369,11 @@ export async function processResponsesFullResponse(
   if (allowEmptyOutput && payload.object !== undefined && payload.object !== 'response') {
     throw createRelayStreamError('Responses', 'invalid response envelope');
   }
-  if (payload.status !== 'incomplete' && payload.output?.some(item =>
+  if (termination === 'completed' && payload.output?.some(item =>
     item.type === 'function_call' && item.status !== undefined && item.status !== 'completed')) {
     throw createRelayStreamError('Responses', 'received an incomplete function call');
   }
-  if (payload.status === 'incomplete') reportIncompleteReason(payload.incomplete_details, callbacks);
+  if (termination === 'incomplete') reportIncompleteReason(payload.incomplete_details, callbacks);
   if (payload.usage) {
     const usage = toOpenAIUsage(payload.usage);
     if (usage) callbacks.onOpenAIUsage?.(usage);
@@ -367,7 +382,7 @@ export async function processResponsesFullResponse(
   for (const item of payload.output ?? []) {
     if (item.type === 'message') {
       parts += emitResponseMessage(item, callbacks);
-    } else if (item.type === 'function_call' && payload.status !== 'incomplete') {
+    } else if (item.type === 'function_call' && termination === 'completed') {
       callbacks.onToolCall({
         id: item.call_id ?? item.id ?? 'call',
         type: 'function',
@@ -390,13 +405,13 @@ export async function processResponsesFullResponse(
   reportResponsesMetadata(payload, callbacks);
   // A reasoning model may spend the entire budget before producing visible
   // text. Propagate truncation to the provider even when output is empty.
-  if (parts === 0 && payload.status !== 'incomplete' && !(allowEmptyOutput && payload.status === 'completed')) {
+  if (parts === 0 && termination === 'completed' && !(allowEmptyOutput && payload.status === 'completed')) {
     throw createIncompleteStreamError('Responses', 'empty-response');
   }
   // `status === 'incomplete'` (e.g. max_output_tokens truncation) is not an
   // error: the partial output above was still delivered to the caller. The
   // return value lets the caller distinguish truncation in its terminal log.
-  return payload.status === 'incomplete' ? 'incomplete' : 'completed';
+  return termination;
 }
 
 function flushFunctionCall(

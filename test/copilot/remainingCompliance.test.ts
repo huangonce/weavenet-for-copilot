@@ -13,6 +13,7 @@ import { PROTOCOL_REPLAY_METADATA_KEY } from '../../src/relay/replayState';
 import { IMAGE_ONLY_TOOL_RESULT_TEXT } from '../../src/copilot/toolResultImageNormalization';
 import { InMemoryMemento } from '../support/memento';
 import { createProtocolContext, jsonResponse as json, protocolTestProfile as profile, requestBody as request } from '../support/protocol';
+import { profileSecretKey } from '../../src/auth/auth';
 
 const tool = { name: 'ping', description: 'Test tool', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } };
 const user = (value: string) => ({ role: vscode.LanguageModelChatMessageRole.User, content: [new vscode.LanguageModelTextPart(value)], name: undefined });
@@ -193,10 +194,16 @@ describe('counting actual supported content', () => {
   async function provider() {
     settings.profiles = [{ ...profile, apiType: 'messages', models: [{ id: 'fixed', thinking: true, apiType: 'messages', claude: { thinkingMode: 'manual' } }] }];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ data: [] }));
+    const values = new Map([[profileSecretKey(profile.id), 'key']]);
     const instance = new WeaveNetChatProvider({ subscriptions: [], globalState: new InMemoryMemento(), secrets: {
-      get: async (key: string) => key.includes('Pepper') ? 'p'.repeat(43) : 'key', store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }),
+      get: async (key: string) => values.get(key),
+      store: async (key: string, value: string) => { values.set(key, value); },
+      delete: async (key: string) => { values.delete(key); },
+      onDidChange: () => ({ dispose() {} }),
     } } as never);
+    await instance.migrateRelayKeys([{ ...profile, apiType: 'messages' }]);
     const [model] = await instance.provideLanguageModelChatInformation({ silent: true } as never, {} as never);
+    expect(model).toBeDefined();
     return { instance, model };
   }
   it('counts a tool image as image input, without serializing Base64 into tokens', async () => {

@@ -9,6 +9,26 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe.each(['JSON', 'SSE'])('Responses incomplete (%s)', format => {
+  it('uses incomplete_details when status is absent and preserves text and usage without publishing tools', async () => {
+    const body = {
+      incomplete_details: { reason: 'max_output_tokens' }, usage: { input_tokens: 40, output_tokens: 16 },
+      output: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'partial' }] },
+        { type: 'function_call', call_id: 'unfinished', name: 'search', arguments: '{}' },
+      ],
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(format === 'JSON' ? jsonResponse(body) :
+      new Response(`data: ${JSON.stringify({ type: 'response.incomplete', response: body })}\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
+    const current = createProtocolContext('responses', {}, [vscode.LanguageModelChatMessage.User('fixture')],
+      { toolMode: vscode.LanguageModelChatToolMode.Auto });
+    await expect(provideResponsesResponse(current)).rejects.toThrow('max_output_tokens');
+    expect(current.parts.filter(part => part instanceof vscode.LanguageModelTextPart).map(part => part.value)).toEqual(['partial']);
+    expect(current.parts.some(part => part instanceof vscode.LanguageModelToolCallPart)).toBe(false);
+    const usage = current.parts.find((part): part is vscode.LanguageModelDataPart =>
+      part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage');
+    expect(JSON.parse(Buffer.from(usage!.data).toString('utf8'))).toEqual({ prompt_tokens: 40, completion_tokens: 16, total_tokens: 56 });
+  });
+
   it.each([
     ['max_output_tokens', ''],
     ['max_messages', 'visible part'],

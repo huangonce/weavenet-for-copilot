@@ -11,6 +11,19 @@
 3. 运行 `WeaveNet: Refresh Models`，然后在 Copilot 模型选择器中选择模型。
 4. 使用 `WeaveNet: Manage Relay Connections` 编辑、复制、测试、删除连接或管理密钥。
 
+## 1.0 支持范围
+
+WeaveNet 为 VS Code 1.116.0 及以上版本提供语言模型。模型选择器中的 `[WN]` 前缀标识来自本扩展的模型。
+
+| 入口 | 可用功能 | 前提与边界 |
+| --- | --- | --- |
+| Copilot Chat 和本地 Agent | 模型选择、工具调用、三种协议和图片 | Agent 需要模型声明工具能力。图片需要原生视觉或已配置的视觉代理 |
+| Copilot Agent Host | 通过 VS Code BYOK 桥接调用，支持历史回放和用量上报 | 受宿主版本、BYOK 策略和会话类型约束。工作区实际可用上下文由宿主构建 |
+| 使用 VS Code 语言模型 API 的其他扩展 | 以 `weavenet` 为供应商选模，调用 `sendRequest` | 调用方负责传入完整历史。原样续接依赖宿主保留的思考元数据 |
+| 独立 Copilot CLI、Claude Code、Codex 和云端 Agent | 按各客户端的供应商配置接入 | WeaveNet 的连接设置仅在 VS Code 扩展宿主内生效 |
+
+Claude 模型只报告通用推理能力时沿用上游默认模式。支持手动思考预算的模型可以显式配置 `claude.thinkingMode` 为 `manual`，支持自适应模式的模型可填 `adaptive`。中途拒答时扩展会丢弃待发送的内容，已交付宿主的片段可能仍然可见。
+
 连接的 API 类型有三种：
 
 | `apiType` | 请求端点 | 认证 |
@@ -150,7 +163,7 @@ OpenAI 的 `openai.sampling: true` 明确允许采样，false 明确关闭；`sa
 
 编辑、复制、删除、密钥管理、元数据刷新、视觉模型选择和输入 Token 对比集中在管理菜单。新增连接统一使用 `weavenet-copilot.addConnection`；旧的 `createProfile`、`switchProfile`、`setDefaultConnection` 命令已移除，自定义快捷键或脚本请改用添加连接或管理连接入口。
 
-连接测试只由用户主动触发。测试读取 `/models`，并为实际配置的每种 API 选择一个模型，执行最小流式与非流式请求；不测试未配置的 API。最小请求可能产生少量费用。测试会展示脱敏 Host、端点、HTTP 状态、响应类型和请求 ID；结果是该代表模型的证据，不保证连接中的所有模型和能力都已验证。声明 max_completion_tokens 的 Chat 模型会用对应字段测试；声明不允许输出上限的模型不会执行无界生成测试。
+连接测试由用户主动触发。测试读取 `/models`，为实际配置的每种 API 选择一个代表模型，执行一次流式和一次非流式请求。Responses 的每次输出上限为 16 个 token，Chat Completions 和 Messages 为 1 个 token，可能产生少量费用。结果包含主机、端点、HTTP 状态、响应类型和请求 ID。请查看各项探测的状态，包括因为模型禁用输出上限而跳过的项目。
 
 测试候选与实际模型选择器共用过滤、协议覆盖和能力合并，已排除的模型不参与探测，同协议优先选择支持输出上限的模型。测试期间修改配置或删除/替换密钥会使旧任务失效，取消未完成的请求并停止后续探针；旧结果不再写回当前连接的状态或诊断，诊断清理也不会擦除随后完成的新测试结果。模型枚举在最终密钥查询结束后会重新检查取消和绑定版本。
 
@@ -274,7 +287,7 @@ npm run package:list
 
 `npm run test:integration` 同时加载独立测试扩展，通过已注册模型的 `selectChatModels` / `sendRequest` / `countTokens` 验证宿主 RPC，覆盖三协议文本、工具 Schema、思考工作量和协议状态跨轮回放，并检查缓存控制、手动 Token 对比、取消及错误不会重发生成请求。测试只连接本地模拟 Relay，期间关闭在线元数据并在结束时恢复设置；使用隔离的宿主用户目录与扩展安装目录。可通过 `VSCODE_VERSION` 选择版本，或通过 `VSCODE_EXECUTABLE_PATH` 使用已经准备好的测试宿主而跳过下载。对已打包产物执行 `VSCODE_TEST_VSIX=/绝对路径/extension.vsix node test/integration/run.cjs`，可跳过源码编译并测试真实安装文件。2026-10-19 的已安装 VSIX 回归已通过 Linux VS Code 1.116.0 和 1.142.0；真实上游服务和 Windows/macOS 界面不在该自动化测试范围内。
 
-`npm run test:agent-host` 加载微软 VS Code 1.149.0 固定提交 `fd90a6deb021003d28f232fd2199a70348aa3d28` 的 BYOK handler、Responses 转换和模型枚举依赖。首次从微软官方仓库下载五份源码，校验 SHA-256 后缓存到 `.tmp/agent-host-contract`。设置 `WEAVENET_AGENT_HOST_OFFLINE=1` 可离线验证。CI 向两个宿主任务分发已校验的源码，各任务加载前重新核验。
+`npm run test:agent-host` 加载微软 VS Code 1.149.0 固定提交 `fd90a6deb021003d28f232fd2199a70348aa3d28` 的 BYOK handler、Responses 转换和模型枚举依赖。仓库的 `test/integration/fixtures/vscode-agent-host` 保存五份测试源码和 MIT 许可证。每次加载前校验 SHA-256，契约测试可离线运行。VSIX 排除整个测试目录。
 
 测试覆盖模型可见性、输入和输出预算、推理档位变更、系统指令、工具结果图片、用量以及截断。示例模型预留 128K 输出，输入档位为 128K、384K 和 872K，对应 256K、512K 和 1M 总窗口。固定桥接实现的 `listModels()` 读取模型上限。独立 Agent Host 是否应用当前所选档位、何时压缩会话，取决于运行中的宿主和 SDK。
 

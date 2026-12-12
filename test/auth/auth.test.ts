@@ -65,6 +65,65 @@ describe('Relay API key storage', () => {
     expect(await next.getApiKey(other)).toBeUndefined();
   });
 
+  it.each(['uuid', 'name', 'bound', 'new'])('refuses an older host overwriting a %s binding, including after restart', async kind => {
+    const secrets = new InMemorySecrets();
+    const slot = profileSecretKey(work.id);
+    const auth = new AuthManager(secrets as never);
+    if (kind === 'bound') {
+      // Exact 0.9.8 envelope, before separate downgrade detection.
+      await secrets.store(slot, 'weavenet-key:v1\n' + JSON.stringify({ baseUrl: work.baseUrl, key: 'original' }));
+    } else if (kind === 'new') await auth.storeApiKey(work, 'original');
+    else await secrets.store(kind === 'uuid' ? slot : legacyProfileKey(work.name), 'original');
+    await auth.migrateProfileApiKeys([work]);
+    expect(await auth.getApiKey(work)).toBe('original');
+
+    await secrets.store(slot, 'stale-value-from-older-window');
+    expect(await auth.getApiKey(work)).toBeUndefined();
+    const other = { ...work, baseUrl: personal.baseUrl };
+    const reopened = new AuthManager(secrets as never);
+    await reopened.migrateProfileApiKeys([other]);
+    expect(await reopened.getApiKey(other)).toBeUndefined();
+    await reopened.storeApiKey(other, 'new-key');
+    expect(await reopened.getApiKey(other)).toBe('new-key');
+    expect(await reopened.getApiKey(work)).toBeUndefined();
+  });
+
+  it('keeps a concurrently replaced UUID credential when legacy migration fails', async () => {
+    const slot = profileSecretKey(work.id);
+    class ConcurrentSecrets extends InMemorySecrets {
+      override async delete(key: string) {
+        if (key === legacyProfileKey(work.name)) {
+          await new AuthManager(this as never).storeApiKey(work, 'concurrent');
+          throw new Error('legacy cleanup failed');
+        }
+        await super.delete(key);
+      }
+    }
+    const secrets = new ConcurrentSecrets();
+    await secrets.store(legacyProfileKey(work.name), 'legacy');
+    await new AuthManager(secrets as never).migrateProfileApiKeys([work]);
+    expect(secrets.values.has(slot)).toBe(true);
+    expect(await new AuthManager(secrets as never).getApiKey(work)).toBe('concurrent');
+  });
+
+  it('does not replace a concurrent key update when rolling back a multi-profile deletion', async () => {
+    class ConcurrentSecrets extends InMemorySecrets {
+      override async delete(key: string) {
+        if (key === profileSecretKey(personal.id)) {
+          await new AuthManager(this as never).storeApiKey(work, 'replacement');
+          throw new Error('clear failed');
+        }
+        await super.delete(key);
+      }
+    }
+    const auth = new AuthManager(new ConcurrentSecrets() as never);
+    await auth.storeApiKey(work, 'original');
+    await auth.storeApiKey(personal, 'personal-key');
+    await expect(auth.clearAllRelayApiKeys([work, personal])).rejects.toThrow('clear failed');
+    expect(await auth.getApiKey(work)).toBe('replacement');
+    expect(await auth.getApiKey(personal)).toBe('personal-key');
+  });
+
   it('limits partial bulk deletion to confirmed profile keys', async () => {
     const secrets = new InMemorySecrets();
     const auth = new AuthManager(secrets as never);

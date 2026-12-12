@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { loadOfficialAgentHost, responseFromParts, parseSseFrames, DEFAULT_CACHE, SOURCE_FILES } = require('./agentHostContract.cjs');
+const os = require('node:os');
+const { loadOfficialAgentHost, responseFromParts, parseSseFrames, FIXTURES, SOURCE_FILES } = require('./agentHostContract.cjs');
 const token = { isCancellationRequested: false };
 const vendor = 'weavenet';
 const model = 'fixture-model';
@@ -163,43 +164,26 @@ test('upstream limitation: bridge cannot signal incomplete; provider must reject
   // incomplete wire status that the pinned upstream cannot actually produce.
 });
 
-test('the GitHub API fallback after 429 is still subject to the pinned digest', async () => {
+test('the host contract loads from the checked-in sources with network disabled', async t => {
   await official;
-  const root = await fs.mkdtemp(path.join(DEFAULT_CACHE, 'retry-'));
-  const seen = [];
-  try {
-    const request = async (url, { headers, redirect }) => {
-      seen.push({ url, headers, redirect });
-      if (url.startsWith('https://raw.githubusercontent.com/')) return new Response(null, { status: 429 });
-      return new Response('invalid upstream content');
-    };
-    if (process.env.WEAVENET_AGENT_HOST_OFFLINE === '1') return;
-    await assert.rejects(loadOfficialAgentHost({ cacheDir: root, fetch: request, sourceToken: 'fixture' }), /integrity mismatch/);
-    assert.ok(seen.some(({ url }) => url.startsWith('https://api.github.com/repos/microsoft/vscode/contents/')));
-    for (const { url, headers, redirect } of seen) {
-      assert.equal(redirect, 'error');
-      assert.equal(headers.Authorization, url.startsWith('https://api.github.com/repos/microsoft/vscode/contents/')
-        ? 'Bearer fixture' : undefined);
-    }
-    assert.deepEqual(await fs.readdir(root), []);
-  } finally {
-    await fs.rmdir(root);
-  }
+  const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected source download'));
+  await loadOfficialAgentHost();
+  assert.equal(network.mock.callCount(), 0);
 });
 
-test('offline cache remains fail-closed for absent and modified pinned sources', async () => {
+test('missing or modified pinned fixtures stop the contract before evaluation', async () => {
   await official;
-  const root = await fs.mkdtemp(path.join(DEFAULT_CACHE, 'integrity-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'weavenet-contract-'));
   try {
-    await assert.rejects(loadOfficialAgentHost({ cacheDir: root, offline: true }), /not cached/);
+    await assert.rejects(loadOfficialAgentHost({ fixtureDir: root }), { code: 'ENOENT' });
     for (const name of Object.keys(SOURCE_FILES)) {
-      await fs.copyFile(path.join(DEFAULT_CACHE, `${name}.ts`), path.join(root, `${name}.ts`));
+      await fs.copyFile(path.join(FIXTURES, `${name}.ts.txt`), path.join(root, `${name}.ts.txt`));
     }
     for (const name of Object.keys(SOURCE_FILES)) {
-      const file = path.join(root, `${name}.ts`);
+      const file = path.join(root, `${name}.ts.txt`);
       await fs.writeFile(file, '// changed contract');
-      await assert.rejects(loadOfficialAgentHost({ cacheDir: root, offline: true }), new RegExp(`integrity mismatch: ${name}`));
-      await fs.copyFile(path.join(DEFAULT_CACHE, `${name}.ts`), file);
+      await assert.rejects(loadOfficialAgentHost({ fixtureDir: root }), new RegExp(`integrity mismatch: ${name}`));
+      await fs.copyFile(path.join(FIXTURES, `${name}.ts.txt`), file);
     }
   } finally {
     await fs.rm(root, { recursive: true, force: true });

@@ -33,69 +33,18 @@ const SOURCE_FILES = Object.freeze({
     sha256: '25b5f02efc9e3ee7e88d8add6df04f0f154338badd426ada51f98defd9601670',
   },
 });
-const DEFAULT_CACHE = path.resolve(__dirname, '../../.tmp/agent-host-contract', COMMIT);
+const FIXTURES = path.join(__dirname, 'fixtures', 'vscode-agent-host');
 const ChatMessageRole = Object.freeze({ System: 0, User: 1, Assistant: 2 });
 const ChatImageMimeType = Object.freeze({ PNG: 'image/png', JPEG: 'image/jpeg', GIF: 'image/gif', WEBP: 'image/webp', BMP: 'image/bmp' });
 
-async function sourceFile(name, options) {
+// Exact bytes from https://github.com/microsoft/vscode/blob/<COMMIT>/<spec.path>.
+// Read-only .ts.txt fixtures keep host tests independent of network and credentials.
+async function sourceFile(name, { fixtureDir = FIXTURES }) {
   const spec = SOURCE_FILES[name];
-  const filename = path.join(options.cacheDir ?? DEFAULT_CACHE, `${name}.ts`);
-  let source;
-  try {
-    source = await fs.readFile(filename, 'utf8');
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    if (options.offline || process.env.WEAVENET_AGENT_HOST_OFFLINE === '1') {
-      throw new Error(`Pinned Agent Host source is not cached: ${filename}. Run npm run test:agent-host once online.`, { cause: error });
-    }
-    source = await downloadSource(spec.path, options.fetch ?? fetch, options.sourceToken);
-    verifySource(name, source);
-    await fs.mkdir(path.dirname(filename), { recursive: true });
-    await fs.writeFile(filename, source, { flag: 'wx' }).catch(error => {
-      if (error.code !== 'EEXIST') throw error;
-    });
-    // Validate a concurrently created cache rather than trusting it.
-    source = await fs.readFile(filename, 'utf8');
-  }
-  verifySource(name, source);
-  return source;
-}
-
-async function downloadSource(file, request, sourceToken) {
-  const contentsUrl = `https://api.github.com/repos/microsoft/vscode/contents/${file}?ref=${COMMIT}`;
-  const urls = [
-    `https://raw.githubusercontent.com/microsoft/vscode/${COMMIT}/${file}`,
-    contentsUrl,
-  ];
-  for (const url of urls) {
-    try {
-      const headers = { Accept: 'application/vnd.github.raw+json' };
-      if (url === contentsUrl && sourceToken) headers.Authorization = `Bearer ${sourceToken}`;
-      const response = await request(url, {
-        signal: AbortSignal.timeout(30_000), headers, redirect: 'error',
-      });
-      if (response.ok) return await response.text();
-      await response.body?.cancel();
-      if (url === urls[1]) throw new Error(`Cannot download pinned Agent Host source (${response.status}): ${url}`);
-    } catch (error) {
-      if (url === urls[1]) throw error;
-    }
-  }
-}
-
-// Only the standalone CI fetch step reads the token. It verifies the source
-// bytes without evaluating them, and the extension host rechecks each digest.
-if (require.main === module) {
-  const sourceToken = process.env.WEAVENET_AGENT_HOST_SOURCE_TOKEN;
-  Promise.all(Object.keys(SOURCE_FILES).map(name => sourceFile(name, { sourceToken }))).catch(error => {
-    console.error(error);
-    process.exitCode = 1;
-  });
-}
-
-function verifySource(name, source) {
+  const source = await fs.readFile(path.join(fixtureDir, `${name}.ts.txt`));
   const actual = crypto.createHash('sha256').update(source).digest('hex');
-  assert.equal(actual, SOURCE_FILES[name].sha256, `Pinned official source integrity mismatch: ${name}; remove/restore the corrupt cache, do not silently change the contract.`);
+  assert.equal(actual, spec.sha256, `Pinned official source integrity mismatch: ${name}. Restore ${spec.path} from microsoft/vscode@${COMMIT}.`);
+  return source.toString('utf8');
 }
 
 function evaluate(name, source, imports) {
@@ -227,4 +176,4 @@ function parseSseFrames(frames) {
   });
 }
 
-module.exports = { COMMIT, SOURCE_FILES, DEFAULT_CACHE, loadOfficialAgentHost, responseFromParts, parseSseFrames };
+module.exports = { COMMIT, SOURCE_FILES, FIXTURES, loadOfficialAgentHost, responseFromParts, parseSseFrames };

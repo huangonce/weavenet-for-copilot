@@ -10,6 +10,7 @@ const expectedCommands = [
   'weavenet-copilot.setRelayKey',
   'weavenet-copilot.testConnection',
   'weavenet-copilot.compareInputTokens',
+  'weavenet-copilot.showCacheStats',
 ];
 
 async function run() {
@@ -306,10 +307,14 @@ async function checkLiveRequestPaths(extension) {
   const entries = profiles.map(profile => [`${RELAY_API_KEY_SECRET}.profileId.${profile.id}`, 'live-key']);
   const { context, secrets } = createHostContext(entries);
   const provider = new WeaveNetChatProvider(context);
+  const { cacheStats } = require(path.join(extension.extensionPath, 'out', 'copilot', 'cacheStats.js'));
   const diagnostics = [];
   provider.debug = (_config, message) => diagnostics.push(message);
   const source = new vscode.CancellationTokenSource();
   try {
+    await provider.migrateRelayKeys(profiles);
+    const migratedKey = secrets.get(entries[0][0]);
+    assert.ok(migratedKey && migratedKey !== 'live-key', 'The legacy UUID secret should be bound during activation.');
     const beforeBadPath = recorded.length;
     const { RelayClient } = require(path.join(extension.extensionPath, 'out', 'relay', 'client.js'));
     const { describeConnectionTestError } = require(path.join(extension.extensionPath, 'out', 'copilot', 'connection.js'));
@@ -525,6 +530,10 @@ async function checkLiveRequestPaths(extension) {
 
     await checkReviewedToolBoundaries(provider, modelFor, recorded, relayControl, source.token);
 
+    const statsBeforeFailure = cacheStats.items();
+    for (const protocol of ['Chat Completions', 'Responses', 'Claude']) {
+      assert.ok(statsBeforeFailure.some(item => item.description.endsWith(protocol)), `Missing cache stats for ${protocol}`);
+    }
     const chatsBeforeKeyRemoval = requestTo('/v1/chat/completions').length;
     secrets.delete(entries[0][0]);
     let failure;
@@ -537,7 +546,8 @@ async function checkLiveRequestPaths(extension) {
     assert.match(String(failure.message), /not configured/, `Unexpected fail-closed error: ${failure.message}`);
     assert.equal(requestTo('/v1/chat/completions').length, chatsBeforeKeyRemoval, 'A key-less request must not reach the relay.');
 
-    secrets.set(entries[0][0], 'live-key');
+    assert.deepEqual(cacheStats.items(), statsBeforeFailure);
+    secrets.set(entries[0][0], migratedKey);
     const official = await require('./agentHostContract.cjs').loadOfficialAgentHost();
     await require('./agentHostRpc.cjs').checkProviderBridge({ official, provider, model: longModel, recorded, token: source.token });
     await require('./rpc.cjs').checkRegisteredRequests({ provider, recorded, profiles, relayControl, official });

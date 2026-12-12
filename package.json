@@ -2,7 +2,7 @@
   "name": "weavenet-for-copilot",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.10.1",
+  "version": "1.0.0",
   "publisher": "huangonce",
   "icon": "resources/icon.png",
   "author": "huangonce",
