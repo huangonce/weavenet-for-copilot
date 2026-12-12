@@ -98,6 +98,25 @@ test('upstream limitation: bridge cannot signal incomplete; provider must reject
   // incomplete wire status that the pinned upstream cannot actually produce.
 });
 
+test('the GitHub API fallback after 429 is still subject to the pinned digest', async () => {
+  await official;
+  const root = await fs.mkdtemp(path.join(DEFAULT_CACHE, 'retry-'));
+  const seen = [];
+  try {
+    const request = async url => {
+      seen.push(url);
+      if (url.startsWith('https://raw.githubusercontent.com/')) return new Response(null, { status: 429 });
+      return new Response('invalid upstream content');
+    };
+    if (process.env.WEAVENET_AGENT_HOST_OFFLINE === '1') return;
+    await assert.rejects(loadOfficialAgentHost({ cacheDir: root, fetch: request }), /integrity mismatch/);
+    assert.ok(seen.some(url => url.startsWith('https://api.github.com/repos/microsoft/vscode/contents/')));
+    assert.deepEqual(await fs.readdir(root), []);
+  } finally {
+    await fs.rmdir(root);
+  }
+});
+
 test('offline cache remains fail-closed for absent and modified pinned sources', async () => {
   await official;
   const root = path.resolve(DEFAULT_CACHE, '../contract-negative-tests');

@@ -25,6 +25,14 @@ export interface ClaudeRequestOptions {
   readonly streamIdleTimeoutMs: number;
 }
 
+/** A terminal refusal is a model decision, including when content is empty. */
+export class ClaudeRefusalError extends Error {
+  constructor() {
+    super('Claude declined this request.');
+    this.name = 'ClaudeRefusalError';
+  }
+}
+
 export async function streamClaudeMessages(
   options: ClaudeRequestOptions,
   request: ClaudeRequest,
@@ -155,6 +163,7 @@ function processClaudeSseData(
   }
   const usage = event.usage ?? event.message?.usage;
   if (usage) callbacks.onClaudeUsage?.(usage, event.message?.id);
+  if (state.stopReason === 'refusal') throw new ClaudeRefusalError();
   if (event.type === 'content_block_start' || event.type === 'content_block_delta') {
     const open = state.openBlocks ??= new Set();
     const index = event.index ?? 0;
@@ -227,6 +236,7 @@ export async function processClaudeFullResponse(
   if (payload.error) throw createRelayStreamError('Claude', payload.error);
   if (payload.usage) callbacks.onClaudeUsage?.(payload.usage, payload.message?.id);
   if (payload.stop_reason) callbacks.onClaudeStopReason?.(payload.stop_reason);
+  if (payload.stop_reason === 'refusal') throw new ClaudeRefusalError();
   const replay = callbacks.onClaudeAssistantContent ? new ClaudeReplayCollector() : undefined;
   const tools = new Map<number, ToolCall>();
   let parts = 0;

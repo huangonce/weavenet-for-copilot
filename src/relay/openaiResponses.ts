@@ -103,7 +103,7 @@ export async function streamOpenAIResponses(
   const outcome = await processResponsesStream(response, callbacks, options.streamIdleTimeoutMs, token);
   if (outcome.terminal) {
     callbacks.onStreamEnd?.('Responses', outcome.termination ?? 'completed');
-    if (outcome.parts === 0) {
+    if (outcome.parts === 0 && outcome.termination !== 'incomplete') {
       throw createIncompleteStreamError('Responses', 'empty-response');
     }
     return;
@@ -242,7 +242,9 @@ function processResponsesSseData(
       if (event.response?.status !== undefined && event.response.status !== termination) {
         throw createRelayStreamError('Responses', 'terminal event and response status disagree');
       }
-      if (termination === 'completed') {
+      if (termination === 'incomplete') {
+        reportIncompleteReason(event.response?.incomplete_details, callbacks);
+      } else {
         // A terminal snapshot can fill omitted item events, but cannot rewrite
         // an identity or argument value already finalized by an earlier event.
         for (const [index, item] of (event.response?.output ?? []).entries()) {
@@ -288,6 +290,15 @@ function processResponsesSseData(
       throw createRelayStreamError('Responses', event.error ?? 'relay stream error');
     default:
       return false;
+  }
+}
+
+/** Only protocol constants may reach diagnostics or a user-facing error. */
+function reportIncompleteReason(details: ResponsesFullResponse['incomplete_details'], callbacks: StreamCallbacks): void {
+  const reason = details?.reason;
+  if (reason === 'max_output_tokens' || reason === 'max_messages' || reason === 'content_filter'
+    || reason === 'steered' || reason === 'reasoning_deadline_exceeded') {
+    callbacks.onOpenAIFinishReason?.(reason);
   }
 }
 
@@ -340,6 +351,7 @@ export async function processResponsesFullResponse(
     item.type === 'function_call' && item.status !== undefined && item.status !== 'completed')) {
     throw createRelayStreamError('Responses', 'received an incomplete function call');
   }
+  if (payload.status === 'incomplete') reportIncompleteReason(payload.incomplete_details, callbacks);
   if (payload.usage) {
     const usage = toOpenAIUsage(payload.usage);
     if (usage) callbacks.onOpenAIUsage?.(usage);
@@ -368,10 +380,11 @@ export async function processResponsesFullResponse(
     const replay = new ResponsesReplayCollector();
     callbacks.onResponsesOutputItems(replay.finish(payload.output));
   }
-  // Reasoning models burn the whole `max_output_tokens: 1` budget on thinking
-  // and legitimately end `incomplete` with only reasoning items; capability
-  // probes accept that, real chat responses still require visible output.
-  if (parts === 0 && !(allowEmptyOutput && payload.status !== undefined)) throw createIncompleteStreamError('Responses', 'empty-response');
+  // A reasoning model may spend the entire budget before producing visible
+  // text. Propagate truncation to the provider even when output is empty.
+  if (parts === 0 && payload.status !== 'incomplete' && !(allowEmptyOutput && payload.status === 'completed')) {
+    throw createIncompleteStreamError('Responses', 'empty-response');
+  }
   // `status === 'incomplete'` (e.g. max_output_tokens truncation) is not an
   // error: the partial output above was still delivered to the caller. The
   // return value lets the caller distinguish truncation in its terminal log.

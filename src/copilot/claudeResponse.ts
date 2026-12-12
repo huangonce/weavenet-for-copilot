@@ -111,7 +111,14 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
         replayBudget.reserve(text);
         output.thinking(text);
       },
-      onClaudeStopReason: (reason) => { stopReason = reason; },
+      onClaudeStopReason: (reason) => {
+        stopReason = reason;
+        if (reason === 'refusal') {
+          // Stop the flush timer immediately, before asynchronous stream cleanup.
+          output.discard();
+          diagnostics.onRefusal();
+        }
+      },
       onClaudeAssistantContent: (blocks) => { replyContent = cloneReplayState(blocks); },
       onClaudeUsage: diagnostics.onClaudeUsage,
       onRequest: diagnostics.onRequest,

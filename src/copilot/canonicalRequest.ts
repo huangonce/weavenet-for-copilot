@@ -7,6 +7,7 @@ import { MAX_PROTOCOL_REPLAY_BYTES, MAX_PROTOCOL_REPLAY_ITEMS, PROTOCOL_REPLAY_M
 import { isVisionReplayState, MAX_VISION_REPLAY_BYTES, VISION_REPLAY_METADATA_KEY } from '../relay/visionReplay';
 import type { VisionReplayState } from '../relay/visionReplay';
 import { tokenLimit } from '../relay/tokenLimits';
+import { t } from '../l10n';
 import { isReasoningEffort } from '../relay/openaiCapabilities';
 import type { ReasoningEffort } from '../relay/types';
 
@@ -274,6 +275,9 @@ function snapshotStructuralImagePart(raw: unknown, state: SnapshotState, subject
 function snapshotDataValues(data: unknown, mime: unknown, state: SnapshotState, subject: string): CanonicalDataPart {
   assertBoundedString(mime, `${subject} MIME type`, MAX_MIME_TYPE_BYTES, false);
   const mimeType = mime.trim().toLowerCase();
+  if (mimeType === 'stateful_marker') {
+    throw new vscode.LanguageModelError(t('WeaveNet needs the full conversation history. Resend it or start a new chat.'));
+  }
   if (!mimeType || /[\r\n;,]/u.test(mimeType)) {
     throw new vscode.LanguageModelError(`${subject} has an invalid MIME type and cannot be sent safely.`);
   }

@@ -2445,6 +2445,27 @@ apiType: 'responses' as const }],
     expect(stream).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [{ supportsImageToText: false }],
+    [{ imageInput: false }],
+    [{ supportsImageToText: true, imageInput: false }],
+    [{ supportsImageToText: true }, { supportsImageToText: false }],
+  ].map(capabilities => ({ capabilities })))('never sends an image to an unavailable or ambiguous external proxy %#', async ({ capabilities }) => {
+    const { provider, model } = await readyProvider(openAIModel, {
+      visionProxyEnabled: true, visionProxyModel: 'external/selected',
+    });
+    const sendRequest = vi.fn();
+    const candidates = capabilities.map(caps => ({ vendor: 'external', id: 'selected', capabilities: caps, sendRequest }));
+    if (candidates.length === 1) expect(provider.isSafeVisionProxyCandidate(candidates[0] as never)).toBe(false);
+    vi.spyOn(vscode.lm, 'selectChatModels').mockResolvedValue(candidates as never);
+    const stream = vi.spyOn(RelayClient.prototype, 'streamChatCompletion');
+    await expect(provider.provideLanguageModelChatResponse(model,
+      [vscode.LanguageModelChatMessage.User([new vscode.LanguageModelDataPart(new Uint8Array([9]), 'image/png')])],
+      {} as never, progress(), token)).rejects.toMatchObject({ message: expect.stringContaining('unavailable or unsafe') });
+    expect(sendRequest).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+  });
+
   it('rejects an unbound WeaveNet model as a recursive vision proxy candidate', async () => {
     const { provider, model } = await readyProvider(openAIModel, {
       visionProxyEnabled: true,

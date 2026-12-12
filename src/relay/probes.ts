@@ -6,7 +6,7 @@ import {
   safeResponseMetadata,
   throwIfNotOk,
 } from './http';
-import { processOpenAIFullResponse, processOpenAIStream } from './openai';
+import { processOpenAIFullResponse, processOpenAIStream, validateOpenAIFinishReason } from './openai';
 import { processResponsesFullResponse, processResponsesStream } from './openaiResponses';
 import type { RelayProtocol, StreamCallbacks } from './types';
 import { relayEndpointUrl } from './url';
@@ -62,6 +62,12 @@ export async function probeOpenAIChatCompletion(
   if (!outcome.terminal && !outcome.sawFinishReason) {
     throw createIncompleteStreamError('OpenAI', outcome.responseParts === 0 ? 'missing-terminal-empty-response' : 'missing-terminal-event');
   }
+  // A one-token probe can legitimately terminate at length before producing
+  // text. The remaining finish reasons follow the normal chat contract.
+  if (outcome.finishReason !== 'length' || outcome.toolCalls) {
+    validateOpenAIFinishReason(outcome.finishReason, outcome.toolCalls);
+  }
+  if (!outcome.sawFinishReason && !outcome.responseParts) throw createIncompleteStreamError('OpenAI', 'empty-response');
   return {
     endpoint: '/chat/completions',
     ...metadata,
@@ -121,7 +127,7 @@ export async function probeOpenAIResponses(
     body: JSON.stringify({
       model,
       input: [{ role: 'user', content: 'OK' }],
-      max_output_tokens: 1,
+      max_output_tokens: 16,
       stream,
       store: false,
     }),
@@ -130,9 +136,7 @@ export async function probeOpenAIResponses(
   await throwIfNotOk(response, options.streamIdleTimeoutMs, token);
   const callbacks = emptyProbeCallbacks();
   if (!stream) {
-    // `max_output_tokens: 1` makes truncation the common case for tiny replies;
-    // a valid envelope with zero visible parts (thinking consumed the budget)
-    // still proves capability, so empty output is accepted.
+    // The Responses minimum of 16 tokens may be consumed entirely by reasoning.
     const termination = await processResponsesFullResponse(response, callbacks, options.streamIdleTimeoutMs, token, MAX_PROBE_RESPONSE_BYTES, true);
     return { endpoint: '/responses', ...metadata, stream: false, termination };
   }

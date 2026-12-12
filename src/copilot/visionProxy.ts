@@ -605,15 +605,38 @@ function getPendingVisionWork(error: unknown): Promise<void> | undefined {
   return error instanceof Error ? pendingVisionWorks.get(error) : undefined;
 }
 
+/** Older hosts can omit image capability fields or guard them behind proposed APIs. */
+export function externalImageSupport(model: vscode.LanguageModelChat): boolean | undefined {
+  try {
+    const caps = (model as vscode.LanguageModelChat & {
+      readonly capabilities?: { readonly supportsImageToText?: boolean; readonly imageInput?: boolean };
+    }).capabilities;
+    if (caps?.supportsImageToText === false || caps?.imageInput === false) return false;
+    return caps?.supportsImageToText === true || caps?.imageInput === true ? true : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The configured vendor/id pair must identify exactly one installed model. */
+export function uniqueVisionModels(models: readonly vscode.LanguageModelChat[]): vscode.LanguageModelChat[] {
+  const entries = new Map<string, vscode.LanguageModelChat | undefined>();
+  for (const model of models) {
+    const key = `${model.vendor}/${model.id}`;
+    entries.set(key, entries.has(key) ? undefined : model);
+  }
+  return [...entries.values()].filter(model => model !== undefined);
+}
+
 export async function selectVisionDescriber(
   configuredModel: string,
   targetModel: VisionModelIdentity,
-  isSafeVisionModel: IsSafeVisionModel = (candidate) => candidate.vendor !== VENDOR,
+  isSafeVisionModel: IsSafeVisionModel = candidate => candidate.vendor !== VENDOR && externalImageSupport(candidate) !== false,
 ): Promise<VisionDescriber | undefined> {
   const configured = parseVisionModelKey(configuredModel);
   if (!configured) return undefined;
   const candidates = await vscode.lm.selectChatModels({ vendor: configured.vendor, id: configured.id });
-  const selected = candidates.find((candidate) =>
+  const selected = uniqueVisionModels(candidates).find((candidate) =>
     candidate.vendor === configured.vendor
     && candidate.id === configured.id
     && !isSameModel(candidate, targetModel)

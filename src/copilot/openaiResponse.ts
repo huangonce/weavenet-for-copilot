@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { t } from '../l10n';
 import type { ExtensionConfig } from '../config/config';
 import { RelayClient } from '../relay/client';
 import {
@@ -216,6 +217,7 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
   const replayBudget = new ReplayBudget();
   let replyText = '';
   let terminal: string | undefined;
+  let incompleteReason: string | undefined;
   let outputItems: readonly ResponsesOutputItem[] | undefined;
 
   await runResponseLifecycle(context, 'Responses', input.length, request.tools?.length ?? 0, async (output, diagnostics) => {
@@ -241,6 +243,10 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
       },
       onRequestSettled: diagnostics.onRequestSettled,
       onOpenAIUsage: diagnostics.onOpenAIUsage,
+      onOpenAIFinishReason: reason => {
+        incompleteReason = reason;
+        diagnostics.onOpenAIFinishReason(reason);
+      },
       onResponse: diagnostics.onResponse,
       onStreamEnd: (protocol, event) => { terminal = event; diagnostics.onStreamEnd(protocol, event); },
       onRefusal: (text) => {
@@ -256,7 +262,9 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
       const partialReplay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'responses',
         displayText: replyText, responses: outputItems.filter((item) => item.type === 'message') };
       replyText = reconcileProtocolText(output, replyText, replayDisplayText(partialReplay));
-      throw new Error('Responses response was truncated (incomplete). Partial output was retained, but the response is not complete.');
+      throw new Error(incompleteReason
+        ? t('Responses response was truncated (incomplete). Reason: {0}.', incompleteReason)
+        : t('Responses response was truncated (incomplete).'));
     }
     const savedItems = outputItems;
     const replay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'responses', displayText: replyText, responses: savedItems };

@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import type { ExtensionConfig } from '../config/config';
 import type { RelayProtocol } from '../relay/types';
+import { ClaudeRefusalError } from '../relay/claude';
+import { t } from '../l10n';
 import { toLanguageModelError } from './connection';
 import { createRequestDiagnostics } from './requestDiagnostics';
 import type { DebugLogger, RequestDiagnostics } from './requestDiagnostics';
@@ -64,6 +66,9 @@ export async function runResponseLifecycle(
       // fails. A progress failure from the successful path is already primary.
     }
     diagnostics.failed(error);
+    if (error instanceof ClaudeRefusalError) {
+      throw vscode.LanguageModelError.Blocked(t('Claude declined this request. Please revise your message.'));
+    }
     throw toLanguageModelError(error);
   }
 }

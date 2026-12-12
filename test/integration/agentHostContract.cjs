@@ -36,12 +36,7 @@ async function sourceFile(name, options) {
     if (options.offline || process.env.WEAVENET_AGENT_HOST_OFFLINE === '1') {
       throw new Error(`Pinned Agent Host source is not cached: ${filename}. Run npm run test:agent-host once online.`, { cause: error });
     }
-    const url = `https://raw.githubusercontent.com/microsoft/vscode/${COMMIT}/${spec.path}`;
-    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-    // The ENOENT above is only the cache miss; the HTTP status is the actual failure.
-    // eslint-disable-next-line preserve-caught-error
-    if (!response.ok) throw new Error(`Cannot download pinned Agent Host source (${response.status}): ${url}`);
-    source = await response.text();
+    source = await downloadSource(spec.path, options.fetch ?? fetch);
     verifySource(name, source);
     await fs.mkdir(path.dirname(filename), { recursive: true });
     await fs.writeFile(filename, source, { flag: 'wx' }).catch(error => {
@@ -52,6 +47,25 @@ async function sourceFile(name, options) {
   }
   verifySource(name, source);
   return source;
+}
+
+async function downloadSource(file, request) {
+  const urls = [
+    `https://raw.githubusercontent.com/microsoft/vscode/${COMMIT}/${file}`,
+    `https://api.github.com/repos/microsoft/vscode/contents/${file}?ref=${COMMIT}`,
+  ];
+  for (const url of urls) {
+    try {
+      const response = await request(url, {
+        signal: AbortSignal.timeout(30_000), headers: { Accept: 'application/vnd.github.raw+json' },
+      });
+      if (response.ok) return await response.text();
+      await response.body?.cancel();
+      if (url === urls[1]) throw new Error(`Cannot download pinned Agent Host source (${response.status}): ${url}`);
+    } catch (error) {
+      if (url === urls[1]) throw error;
+    }
+  }
 }
 
 function verifySource(name, source) {

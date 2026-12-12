@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { WeaveNetChatProvider } from '../copilot/provider';
+import { uniqueVisionModels } from '../copilot/visionProxy';
 import type { ConnectionTestFailure } from '../copilot/connection';
 import { ConnectionTestError, connectionErrorMessage, safeHost } from '../copilot/connection';
 import { isCancellationError } from '../copilot/connectionRuntimeManager';
@@ -404,7 +405,7 @@ export async function pickVisionProxyModel(provider: WeaveNetChatProvider): Prom
   const models = await vscode.lm.selectChatModels();
   // WeaveNet's own models are usable as the vision proxy only when they have native image input;
   // that guard (and the target-model identity check in the runtime lookup) prevents recursion.
-  const candidates = models.filter((model) => provider.isSafeVisionProxyCandidate(model));
+  const candidates = uniqueVisionModels(models).filter((model) => provider.isSafeVisionProxyCandidate(model));
   if (!candidates.length) {
     void vscode.window.showInformationMessage(t('No vision-capable language models were found. Enable an extension that provides a native vision model (for example GitHub Copilot), or load a WeaveNet model with native image input, and try again.'));
     return;

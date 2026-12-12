@@ -1021,6 +1021,15 @@ describe('bounded vision description cache', () => {
 });
 
 describe('installed vision model selection and streaming', () => {
+  it('respects explicit external vision capabilities without requiring proposed API access', async () => {
+    const model = { vendor: 'copilot', id: 'gpt-4o', sendRequest: vi.fn() };
+    const select = vi.spyOn(vscode.lm, 'selectChatModels');
+    select.mockResolvedValueOnce([{ ...model, capabilities: { supportsImageToText: false } }] as never);
+    await expect(selectVisionDescriber('copilot/gpt-4o', target)).resolves.toBeUndefined();
+    select.mockResolvedValueOnce([{ ...model, get capabilities(): never { throw new Error('Proposed API disabled'); } }] as never);
+    await expect(selectVisionDescriber('copilot/gpt-4o', target)).resolves.toMatchObject({ identity: { vendor: 'copilot', id: 'gpt-4o' } });
+  });
+
   it('selects an exact stable LanguageModelChat without relying on proposed capability fields', async () => {
     const selected = {
       vendor: 'copilot',

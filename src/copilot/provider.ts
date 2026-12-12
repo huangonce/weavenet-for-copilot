@@ -39,6 +39,7 @@ import { convertResponsesInput } from './convert';
 import { IMAGE_ONLY_TOOL_RESULT_TEXT, normalizeToolResultBatches } from './toolResultImageNormalization';
 import {
   resolveVisionProxyMessages,
+  externalImageSupport,
   selectVisionDescriber,
   validateVisionImageRequest,
   VisionDescriptionCache,
@@ -341,11 +342,12 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
               configuredModel,
               targetModel,
               (candidate) => {
+                if (!this.isSafeVisionProxyCandidate(candidate)) return false;
                 if (candidate.vendor !== VENDOR) {
                   const signature = externalVisionSignature(candidate);
                   this.externalVisionModel = signature ? { key: configuredModel, signature } : undefined;
                 }
-                return this.isSafeVisionProxyCandidate(candidate);
+                return true;
               },
             );
             this.assertVisionConfigurationCurrent(visionCacheGeneration, messageSnapshot.hasImages);
@@ -509,7 +511,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
   }
 
   isSafeVisionProxyCandidate(candidate: vscode.LanguageModelChat): boolean {
-    if (candidate.vendor !== VENDOR) return true;
+    if (candidate.vendor !== VENDOR) return externalImageSupport(candidate) !== false;
     const binding = this.bindingRegistry.get(candidate.id);
     if (!binding) return false;
     const runtime = this.runtimeManager.getRuntime(binding.profileId);
@@ -565,11 +567,8 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
 }
 
 function externalVisionSignature(model: vscode.LanguageModelChat): string | undefined {
-  const capabilities = (model as vscode.LanguageModelChat & {
-    readonly capabilities?: { readonly supportsImageToText?: boolean };
-  }).capabilities;
-  if (!model.version || !Number.isFinite(model.maxInputTokens) || capabilities?.supportsImageToText !== true) return undefined;
-  return JSON.stringify([model.vendor, model.id, model.version, model.family, model.maxInputTokens, capabilities.supportsImageToText]);
+  if (!model.version || !Number.isFinite(model.maxInputTokens) || externalImageSupport(model) !== true) return undefined;
+  return JSON.stringify([model.vendor, model.id, model.version, model.family, model.maxInputTokens]);
 }
 
 /** Count reasoning only for protocols that resend it, without counting visible and replay copies twice. */

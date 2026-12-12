@@ -337,6 +337,7 @@ export interface ResponsesFullResponse {
   id?: string;
   object?: string;
   status?: 'completed' | 'failed' | 'in_progress' | 'incomplete' | 'cancelled';
+  incomplete_details?: { reason?: unknown } | null;
   error?: { code?: string; message?: string; param?: string; type?: string };
   output?: ResponsesOutputItem[];
   usage?: ResponsesUsage;
@@ -361,6 +362,7 @@ export interface ResponsesStreamEvent {
   response?: {
     id?: string;
     status?: ResponsesFullResponse['status'];
+    incomplete_details?: ResponsesFullResponse['incomplete_details'];
     error?: ResponsesFullResponse['error'];
     usage?: ResponsesUsage;
     output?: ResponsesOutputItem[];

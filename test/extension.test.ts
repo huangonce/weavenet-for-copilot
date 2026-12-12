@@ -693,6 +693,8 @@ describe('pick vision proxy model', () => {
     vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({ update } as never);
     vi.spyOn(vscode.lm, 'selectChatModels').mockResolvedValue([
       { name: 'GPT-4o', id: 'gpt-4o', vendor: 'copilot', family: 'gpt-4o' },
+      { name: 'Ambiguous A', id: 'shared', vendor: 'other', family: 'alpha' },
+      { name: 'Ambiguous B', id: 'shared', vendor: 'other', family: 'beta' },
       { name: 'WeaveNet Text Model', id: 'some-model', vendor: 'weavenet', family: 'weavenet' },
       { name: 'WeaveNet Vision Model', id: 'gpt-4o-vision', vendor: 'weavenet', family: 'weavenet' },
     ] as never);

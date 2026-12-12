@@ -118,6 +118,28 @@ describe('RelayClient', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ model: 'gpt-test', max_tokens: 1, stream: true });
   });
 
+  it.each(['content_filter', 'tool_calls', 'unknown'])('rejects a bounded Chat stream ending with %s', async finish_reason => {
+    const frame = { choices: [{ delta: { content: 'O' }, finish_reason }] };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } }));
+    await expect(client().testOpenAIChatCompletion('tiny', true)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an empty Chat probe containing only a transport sentinel', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+    await expect(client().testOpenAIChatCompletion('tiny', true)).rejects.toThrow('without any text');
+  });
+
+  it.each([true, false])('accepts a bounded Chat length stop with a trailing sentinel=%s', async done => {
+    const frame = { choices: [{ delta: {}, finish_reason: 'length' }] };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(`data: ${JSON.stringify(frame)}\n\n${done ? 'data: [DONE]\n\n' : ''}`,
+      { headers: { 'content-type': 'text/event-stream' } }));
+    await expect(client().testOpenAIChatCompletion('tiny', true)).resolves.toMatchObject({ termination: done ? '[DONE]' : 'finish_reason' });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ max_tokens: 1, stream: true });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('strictly probes Claude streaming through message_stop', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response([
       'data: {"type":"message_start","message":{"id":"msg_1"}}',
@@ -190,7 +212,7 @@ describe('RelayClient', () => {
     expect(init?.method).toBe('POST');
     const body = JSON.parse(String(init?.body));
     expect(body.model).toBe('gpt-test');
-    expect(body.max_output_tokens).toBe(1);
+    expect(body.max_output_tokens).toBe(16);
     expect(body.stream).toBe(false);
     expect(body.store).toBe(false);
     expect(body.input).toEqual([{ role: 'user', content: 'OK' }]);
@@ -207,7 +229,7 @@ describe('RelayClient', () => {
       endpoint: '/responses', stream: true, termination: 'completed', requestId: 'req_resp_stream',
     });
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ model: 'gpt-test', stream: true });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ model: 'gpt-test', stream: true, max_output_tokens: 16 });
   });
 
   it('reports an incomplete Responses probe termination from truncation', async () => {

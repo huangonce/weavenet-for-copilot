@@ -35,6 +35,13 @@ function accessorRecord<T extends object>(prototype: object | null, properties: 
 }
 
 describe('canonical chat request snapshot', () => {
+  it('explains stateful Agent Host requests without displaying their previous response ID', () => {
+    const marker = new vscode.LanguageModelDataPart(Buffer.from('model\\resp_private'), 'stateful_marker');
+    expect(() => snapshotChatRequest([assistant(marker)])).toThrow(
+      'WeaveNet needs the full conversation history. Resend it or start a new chat.',
+    );
+  });
+
   it('drops replayed assistant usage telemetry without forwarding it as input', () => {
     const usage = new vscode.LanguageModelDataPart(Buffer.from('{"prompt_tokens":120}'), 'usage');
     const snapshot = snapshotChatRequest([assistant(new vscode.LanguageModelTextPart('answer'), usage)]);

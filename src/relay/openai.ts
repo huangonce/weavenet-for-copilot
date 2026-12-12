@@ -385,7 +385,7 @@ function validateToolCall(toolCall: ToolCall): void {
   }
 }
 
-function validateOpenAIFinishReason(reason: string | undefined, toolCalls: number): void {
+export function validateOpenAIFinishReason(reason: string | undefined, toolCalls: number): void {
   if (reason === undefined) return;
   if (reason === 'stop') {
     if (toolCalls === 0) return;

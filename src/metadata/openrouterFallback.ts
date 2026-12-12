@@ -103,6 +103,7 @@ export function parseOpenRouterResponse(payload: OpenRouterResponse): OpenRouter
     if (entry) entries.push(entry);
   }
 
+  if (models.length && !entries.length) throw new Error('OpenRouter catalog contains no valid model IDs.');
   return entries;
 }
 

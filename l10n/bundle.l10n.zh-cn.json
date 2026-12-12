@@ -1,4 +1,8 @@
 {
+  "WeaveNet needs the full conversation history. Resend it or start a new chat.": "WeaveNet 需要完整的对话历史。请重新发送完整历史，或新建对话。",
+  "Claude declined this request. Please revise your message.": "Claude 拒绝了本次请求，请修改消息后再发送。",
+  "Responses response was truncated (incomplete). Reason: {0}.": "Responses 输出已截断（incomplete），原因为 {0}。",
+  "Responses response was truncated (incomplete).": "Responses 输出已截断（incomplete）。",
   "This connection changed while entering its API key. Select it again.": "输入 API 密钥期间连接已更改，请重新选择连接。",
   "The Relay address changed. Set an API key for the new address.": "中转站地址已更改，请为新地址设置 API 密钥。",
   "{0} confirmed WeaveNet connection(s) and their API keys were cleared.": "已清除确认的 {0} 个 WeaveNet 连接及其 API 密钥。",

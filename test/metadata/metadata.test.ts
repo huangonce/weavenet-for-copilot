@@ -159,6 +159,31 @@ describe('metadata safety', () => {
     }
   });
 
+  it('keeps stale data and its ETag after an all-invalid catalog, then revalidates it with 304', async () => {
+    const old = { data: parseOpenRouterResponse({ data: [{ id: 'vendor/model', supported_parameters: ['tools'] }] }),
+      fetchedAt: 0, etag: '"good"' };
+    const context = contextWith({ [OPENROUTER_CACHE_KEY]: old });
+    initMetadataCache(context as unknown as vscode.ExtensionContext);
+    const changed = vi.fn();
+    const subscription = onMetadataChanged(changed);
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('{"data":[null,{},{"id":0},{"id":"  "},{"id":"vendor/"}]}', { headers: { etag: '"bad"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    try {
+      await scheduleOpenRouterRefresh(60_000);
+      expect(context.values.get(OPENROUTER_CACHE_KEY)).toBe(old);
+      expect(enrichModelsWithOpenRouter([routedModel('model')])[0].toolCalling).toBe(true);
+      await scheduleOpenRouterRefresh(60_000);
+      expect(new Headers(fetch.mock.calls[1][1]?.headers).get('If-None-Match')).toBe('"good"');
+      expect(getCachedData(OPENROUTER_CACHE_KEY, 60_000)).toEqual(old.data);
+      expect(scheduleOpenRouterRefresh(60_000)).toBeUndefined();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      subscription.dispose();
+    }
+  });
+
   it.each([undefined, null, '', '   ', 'invalid', '-0.01', 'Infinity', 'NaN', '1e308', 0, false, {}, [], ['0']]
     .map(value => ({ value })))('keeps invalid or overflowing prices unknown %#', ({ value }) => {
     const [model] = parseOpenRouterResponse({ data: [{ id: 'vendor/model', supported_parameters: ['tools'],
