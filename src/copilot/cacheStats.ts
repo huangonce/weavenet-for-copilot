@@ -1,20 +1,26 @@
+import * as vscode from 'vscode';
 import type { CacheRouteId } from './catalogIdentity';
 import type { RelayProtocol } from '../relay/types';
 import { t } from '../l10n';
+import { safeCacheDiagnostic } from './responsesCacheDiagnostics';
 
 const MAX_GROUPS = 128;
+const MAX_REQUESTS = 100;
+export type CacheWindow = 0 | 5 | 20 | 100;
 
 export interface CacheUsage {
   readonly inputTotal?: number;
+  readonly inputUncached?: number;
   readonly cacheRead?: number;
   readonly cacheWrite?: number;
+  readonly diagnostic?: string;
 }
 
-interface Group {
-  route: number;
-  connection: string;
-  model: string;
-  protocol: RelayProtocol;
+export interface CacheRequest extends Omit<CacheUsage, 'inputUncached'> {
+  readonly uncached?: number;
+}
+
+interface Metrics {
   requests: number;
   reportedReads: number;
   reportedReadTokens: number;
@@ -25,11 +31,75 @@ interface Group {
   read: number;
   reportedWrites: number;
   written: number;
+  uncached: number;
+  reportedUncached: number;
+  diagnostics: Record<string, number>;
 }
 
-/** No request bodies, credentials, URLs or per-request history are retained. */
+export interface CacheStatsRow extends Metrics {
+  route: number;
+  totalRequests: number;
+  connection: string;
+  model: string;
+  protocol: RelayProtocol;
+  lastRequests: CacheRequest[];
+}
+
+function emptyMetrics(): Metrics {
+  return {
+    requests: 0, reportedReads: 0, reportedReadTokens: 0, hits: 0, paired: 0,
+    input: 0, hitInput: 0, read: 0, reportedWrites: 0, written: 0,
+    uncached: 0, reportedUncached: 0, diagnostics: {},
+  };
+}
+
+function count(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function normalizeUsage(protocol: RelayProtocol, usage: CacheUsage): CacheRequest {
+  const inputTotal = count(usage.inputTotal);
+  const cacheWrite = count(usage.cacheWrite);
+  const read = count(usage.cacheRead);
+  const cacheRead = inputTotal !== undefined && read !== undefined && read > inputTotal ? undefined : read;
+  // Claude adds creation tokens to its normalized total. Chat and Responses
+  // write details can overlap the uncached input, so do not deduct them again.
+  let uncached = protocol === 'Claude' ? count(usage.inputUncached) : undefined;
+  if (uncached === undefined && inputTotal !== undefined && cacheRead !== undefined) {
+    const separatelyBilled = protocol === 'Claude' ? cacheWrite : 0;
+    if (separatelyBilled !== undefined) uncached = count(inputTotal - cacheRead - separatelyBilled);
+  }
+  const diagnostic = usage.diagnostic === undefined ? undefined : safeCacheDiagnostic(usage.diagnostic);
+  return { inputTotal, cacheRead, cacheWrite, uncached, diagnostic };
+}
+
+function accumulate(group: Metrics, { inputTotal, cacheRead, cacheWrite, uncached, diagnostic }: CacheRequest): void {
+  group.requests++;
+  if (diagnostic) group.diagnostics[diagnostic] = (group.diagnostics[diagnostic] ?? 0) + 1;
+  if (uncached !== undefined) {
+    group.reportedUncached++;
+    group.uncached += uncached;
+  }
+  if (cacheWrite !== undefined) {
+    group.reportedWrites++;
+    group.written += cacheWrite;
+  }
+  if (cacheRead === undefined) return;
+  group.reportedReads++;
+  group.reportedReadTokens += cacheRead;
+  if (cacheRead > 0) group.hits++;
+  if (inputTotal === undefined) return;
+  group.paired++;
+  group.read += cacheRead;
+  group.input += inputTotal;
+  if (cacheRead > 0) group.hitInput += inputTotal;
+}
+
+/** Host-local numeric samples and allowlisted categories only. */
 export class CacheStats {
-  private readonly groups = new Map<CacheRouteId, Group>();
+  private readonly groups = new Map<CacheRouteId, Omit<CacheStatsRow, 'totalRequests'>>();
+  private readonly changes = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changes.event;
   private nextRoute = 1;
 
   record(
@@ -37,36 +107,34 @@ export class CacheStats {
     connectionName: string | undefined,
     modelName: string,
     protocol: RelayProtocol,
-    { inputTotal, cacheRead, cacheWrite }: CacheUsage,
+    usage: CacheUsage,
   ): void {
     const group = this.groups.get(id) ?? {
+      ...emptyMetrics(),
       route: this.nextRoute++,
-      connection: '', model: '', protocol, requests: 0, reportedReads: 0, reportedReadTokens: 0, hits: 0,
-      paired: 0, input: 0, hitInput: 0, read: 0, reportedWrites: 0, written: 0,
+      connection: '', model: '', protocol, lastRequests: [] as CacheRequest[],
     };
     group.connection = displayName(connectionName);
     group.model = displayName(modelName);
-    group.requests++;
-    if (cacheWrite !== undefined) {
-      group.reportedWrites++;
-      group.written += cacheWrite;
-    }
-    // An explicit zero read is a miss. Missing counts and impossible pairs
-    // must not dilute rates or push them over 100%.
-    if (cacheRead !== undefined && (inputTotal === undefined || cacheRead <= inputTotal)) {
-      group.reportedReads++;
-      group.reportedReadTokens += cacheRead;
-      if (cacheRead > 0) group.hits++;
-      if (inputTotal !== undefined) {
-        group.paired++;
-        group.read += cacheRead;
-        group.input += inputTotal;
-        if (cacheRead > 0) group.hitInput += inputTotal;
-      }
-    }
+    const sample = normalizeUsage(protocol, usage);
+    accumulate(group, sample);
+    group.lastRequests.unshift(sample);
+    if (group.lastRequests.length > MAX_REQUESTS) group.lastRequests.pop();
     this.groups.delete(id);
     this.groups.set(id, group);
     if (this.groups.size > MAX_GROUPS) this.groups.delete(this.groups.keys().next().value!);
+    this.changes.fire();
+  }
+
+  rows(window: CacheWindow = 0): CacheStatsRow[] {
+    return [...this.groups.values()].reverse().map(group => {
+      const lastRequests = group.lastRequests.slice(0, window || MAX_REQUESTS).map(sample => ({ ...sample }));
+      const totalRequests = group.requests;
+      if (!window) return { ...group, totalRequests, diagnostics: { ...group.diagnostics }, lastRequests };
+      const metrics = emptyMetrics();
+      for (const sample of lastRequests) accumulate(metrics, sample);
+      return { ...group, totalRequests, ...metrics, lastRequests };
+    });
   }
 
   items() {

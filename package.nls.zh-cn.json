@@ -1,4 +1,5 @@
 {
+  "command.showCacheDashboard": "WeaveNet: 打开缓存诊断面板",
   "command.showCacheStats": "WeaveNet: 查看缓存统计",
   "configuration.modelOpenAI.promptCacheDiagnostics.description": "开启调试和提示词缓存后，在兼容的 Responses 线路上发送上一轮响应 ID 比较缓存差异。",
   "configuration.modelOpenAI.promptCacheTTL.description": "为兼容的 Responses 线路指定最短缓存保留时间。启用前请确认中转支持情况和计费规则。",

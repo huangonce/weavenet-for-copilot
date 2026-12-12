@@ -11,6 +11,24 @@ const MISS_REASONS = new Set([
   'reasoning_effort_changed', 'verbosity_changed', 'context_compacted', 'input_changed',
 ]);
 
+export function safeCacheDiagnostic(value: unknown): string {
+  return typeof value === 'string' && (DIAGNOSTIC_TYPES.has(value) || MISS_REASONS.has(value)) ? value : 'unknown';
+}
+
+function cacheDiagnosticFields(raw: unknown) {
+  const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+  const type = typeof data?.type === 'string' && DIAGNOSTIC_TYPES.has(data.type) ? data.type : 'unknown';
+  const reason = type === 'cache_miss' && typeof data?.reason === 'string' && MISS_REASONS.has(data.reason)
+    ? data.reason : 'unknown';
+  return { data, type, reason };
+}
+
+export function responsesCacheDiagnostic(metadata: ResponsesMetadata): string | undefined {
+  const { type, reason } = cacheDiagnosticFields(metadata.prompt_cache_diagnostics);
+  if (type === 'unknown') return undefined;
+  return reason === 'unknown' ? type : reason;
+}
+
 /** Only the opaque reference crosses the host-history boundary. */
 export class ResponsesCacheBaselines {
   private readonly entries = new Map<string, { identity: string; id: string; timer: NodeJS.Timeout }>();
@@ -46,13 +64,10 @@ export class ResponsesCacheBaselines {
 export function formatResponsesMetadata(request: ResponsesRequest, metadata: ResponsesMetadata): string {
   const modelMatch = typeof metadata.model === 'string' && metadata.model ? metadata.model === request.model : 'unknown';
   const serviceTier = metadata.service_tier && SERVICE_TIERS.has(metadata.service_tier) ? metadata.service_tier : 'unknown';
-  const raw = metadata.prompt_cache_diagnostics;
-  const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
-  const type = typeof data?.type === 'string' && DIAGNOSTIC_TYPES.has(data.type) ? data.type : 'unknown';
+  const { data, type, reason } = cacheDiagnosticFields(metadata.prompt_cache_diagnostics);
   const comparisonRequested = Boolean(request.prompt_cache_options?.comparison_response_id);
   const summary = `modelMatch=${modelMatch} serviceTier=${serviceTier} comparisonRequested=${comparisonRequested} cacheDiagnostics=${type}`;
   if (!data || type !== 'cache_miss') return summary;
-  const reason = typeof data.reason === 'string' && MISS_REASONS.has(data.reason) ? data.reason : 'unknown';
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 'n/a';
   return `${summary} reason=${reason} comparisonReusableTokens=${count(data.comparison_reusable_tokens)}`
     + ` cacheMissedTokens=${count(data.cache_missed_tokens)}`;

@@ -15,7 +15,7 @@ import {
 } from './convert';
 import { resolveDeveloperRole, resolveOpenAIRequestCapabilities } from './requestCapabilities';
 import type { DebugLogger } from './requestDiagnostics';
-import { formatResponsesMetadata, ResponsesCacheBaselines, ResponsesCacheDiagnostics } from './responsesCacheDiagnostics';
+import { formatResponsesMetadata, responsesCacheDiagnostic, ResponsesCacheBaselines, ResponsesCacheDiagnostics } from './responsesCacheDiagnostics';
 import { resolveCacheCapabilities } from './modelCapabilities';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
@@ -213,10 +213,11 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
         output.thinking(text);
       },
       onResponsesOutputItems: (items) => { outputItems = cloneReplayState(items); },
-      onResponsesMetadata: config.debug ? metadata => {
-        debug(config, `Responses cache diagnostics: clientRequestId=${clientRequestId} ${formatResponsesMetadata(request, metadata)}`);
+      onResponsesMetadata: metadata => {
+        diagnostics.setCacheDiagnostic(responsesCacheDiagnostic(metadata));
+        if (config.debug) debug(config, `Responses cache diagnostics: clientRequestId=${clientRequestId} ${formatResponsesMetadata(request, metadata)}`);
         if (compare) baseline = cacheBaselines.prepare(context.protocolIdentity, metadata.id);
-      } : undefined,
+      },
       onResponsesSseTrace: config.debug ? diagnostics.onResponsesSseTrace : undefined,
       onRequest: (protocol, metadata) => {
         diagnostics.onRequest(protocol, metadata);

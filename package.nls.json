@@ -1,4 +1,5 @@
 {
+  "command.showCacheDashboard": "WeaveNet: Open Cache Diagnostics",
   "command.showCacheStats": "WeaveNet: Show Cache Statistics",
   "configuration.modelOpenAI.promptCacheDiagnostics.description": "With debugging and prompt caching enabled, compare consecutive Responses requests on a compatible relay. The comparison sends the prior response ID.",
   "configuration.modelOpenAI.promptCacheTTL.description": "Optional minimum cache retention on compatible Responses routes. Verify relay support and pricing before enabling.",

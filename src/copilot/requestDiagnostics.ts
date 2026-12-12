@@ -3,6 +3,7 @@ import type { CacheUsage } from './cacheStats';
 import { RelayRequestError, RelayResponseParseError, RelayStreamError } from '../relay/errors';
 import { RelayTimeoutError } from '../relay/http';
 import { InvalidToolArgumentsError } from './helpers';
+import { safeCacheDiagnostic } from './responsesCacheDiagnostics';
 import type {
   ClaudeUsage,
   OpenAIUsage,
@@ -26,6 +27,7 @@ export interface RequestDiagnostics {
   onClaudeUsage: (usage: ClaudeUsage, responseId?: string) => void;
   getUsage(): OpenAIUsage | undefined;
   getCacheUsage(): CacheUsage;
+  setCacheDiagnostic(code: string | undefined): void;
   onResponse: (protocol: RelayProtocol, status: number, contentType: string, metadata?: ResponseDiagnosticsMetadata) => void;
   onStreamEnd: (protocol: RelayProtocol, terminalEvent: '[DONE]' | 'finish_reason' | 'message_stop' | 'completed' | 'incomplete') => void;
   complete(): void;
@@ -63,6 +65,7 @@ export function createRequestDiagnostics(
   let transportMetadata: RequestTransportDiagnosticsMetadata | undefined;
   const usage: UsageCounts = {};
   let usageResponseId: string | undefined;
+  let cacheDiagnostic: string | undefined;
   let settled = false;
 
   const elapsed = (): number => Date.now() - startedAt;
@@ -147,8 +150,15 @@ export function createRequestDiagnostics(
       });
       if (!settled && typeof responseId === 'string' && responseId) usageResponseId = responseId;
     },
+    setCacheDiagnostic: (code) => {
+      if (settled || protocol !== 'Responses') return;
+      const diagnostic = safeCacheDiagnostic(code);
+      if (diagnostic !== 'unknown') cacheDiagnostic = diagnostic;
+    },
     getCacheUsage: () => ({
       inputTotal: totalInputTokens(protocol, usage), cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+      ...(usage.inputUncached !== undefined ? { inputUncached: usage.inputUncached } : {}),
+      ...(cacheDiagnostic ? { diagnostic: cacheDiagnostic } : {}),
     }),
     getUsage: () => {
       const inputTotal = totalInputTokens(protocol, usage);

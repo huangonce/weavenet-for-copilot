@@ -94,7 +94,7 @@ describe.each(variants)('$apiType response lifecycle', ({ apiType, protocol, met
     else await expect(provide(current)).rejects.toBeInstanceOf(Error);
     if (outcome === 'completed') {
       expect(stats).toHaveBeenCalledExactlyOnceWith(current.cacheRouteId, current.config.profileName, current.model.name, protocol,
-        { inputTotal: 120, cacheRead: 60, cacheWrite: 20 });
+        { inputTotal: 120, cacheRead: 60, cacheWrite: 20, ...(apiType === 'messages' ? { inputUncached: 40 } : {}) });
       expect(JSON.stringify(stats.mock.calls)).not.toMatch(/test-key|relay\.example\.test/);
     } else expect(stats).not.toHaveBeenCalled();
     const usageParts = current.parts.filter((part): part is vscode.LanguageModelDataPart =>

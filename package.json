@@ -2,7 +2,7 @@
   "name": "weavenet-for-copilot",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "huangonce",
   "icon": "resources/icon.png",
   "author": "huangonce",
@@ -127,6 +127,10 @@
       {
         "command": "weavenet-copilot.openSettings",
         "title": "%command.openSettings%"
+      },
+      {
+        "command": "weavenet-copilot.showCacheDashboard",
+        "title": "%command.showCacheDashboard%"
       },
       {
         "command": "weavenet-copilot.showCacheStats",

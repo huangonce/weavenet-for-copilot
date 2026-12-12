@@ -816,7 +816,7 @@ describe('command registration', () => {
 
     const disposable = registerConnectionCommands({ subscriptions: [] } as never, provider);
 
-    expect(register).toHaveBeenCalledTimes(16);
+    expect(register).toHaveBeenCalledTimes(17);
     expect(registered).toEqual([
       'weavenet-copilot.setRelayKey',
       'weavenet-copilot.clearRelayKey',
@@ -828,6 +828,7 @@ describe('command registration', () => {
       'weavenet-copilot.testConnection',
       'weavenet-copilot.compareInputTokens',
       'weavenet-copilot.showCacheStats',
+      'weavenet-copilot.showCacheDashboard',
       'weavenet-copilot.manageConnections',
       'weavenet-copilot.refreshModels',
       'weavenet-copilot.refreshModelMetadata',
@@ -1053,7 +1054,7 @@ describe('command handlers and the management menu', () => {
     await registerAll(providerFixture()).get('weavenet-copilot.manageConnections')!();
 
     const commands = (pick.mock.calls[0][0] as unknown as { command: string }[]).map(item => item.command);
-    expect(commands).toEqual(['add', 'refresh', 'refreshOne', 'setKey', 'clearKey', 'edit', 'copy', 'test', 'tokens', 'cacheStats', 'delete', 'clearAll', 'metadata', 'vision']);
+    expect(commands).toEqual(['add', 'refresh', 'refreshOne', 'setKey', 'clearKey', 'edit', 'copy', 'test', 'tokens', 'cacheStats', 'cacheDashboard', 'delete', 'clearAll', 'metadata', 'vision']);
     expect(new Set(commands).size).toBe(commands.length);
   });
 });

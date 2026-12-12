@@ -129,7 +129,9 @@ export class EventEmitter<T> {
   }
 }
 
+export const ViewColumn = { Active: -1 };
 export const window = {
+  createWebviewPanel: () => { throw new Error('Webview creation requires a panel fixture'); },
   showInformationMessage: async (_message: string): Promise<undefined> => undefined,
   showErrorMessage: async (_message: string): Promise<undefined> => undefined,
   showWarningMessage: async (_message: string): Promise<undefined> => undefined,

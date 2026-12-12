@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { provideResponsesResponse } from '../../src/copilot/openaiResponse';
+import { cacheStats } from '../../src/copilot/cacheStats';
 import { ResponsesCacheBaselines, ResponsesCacheDiagnostics, formatResponsesMetadata } from '../../src/copilot/responsesCacheDiagnostics';
 import { snapshotChatRequest } from '../../src/copilot/canonicalRequest';
 import { createProtocolContext, jsonResponse, requestBody } from '../support/protocol';
@@ -41,6 +42,7 @@ afterEach(() => {
 
 describe('Responses prompt cache comparison', () => {
   it.each([false, true])('uses the preceding turn of the same history and separates usage from diagnostics, SSE=%s', async sse => {
+    const record = vi.spyOn(cacheStats, 'record');
     const fetch = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(answer('resp_private_A', sse))
       .mockResolvedValueOnce(answer('resp_private_B', sse))
@@ -69,6 +71,35 @@ describe('Responses prompt cache comparison', () => {
       part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage');
     expect(usage).toHaveLength(1);
     expect(JSON.parse(Buffer.from(usage[0].data).toString())).toMatchObject({ prompt_tokens_details: { cached_tokens: 128 } });
+    expect(record).toHaveBeenCalledTimes(4);
+    for (const call of record.mock.calls) {
+      expect(call[4]).toEqual({ inputTotal: 6000, cacheRead: 128, diagnostic: 'model_changed' });
+    }
+    expect(JSON.stringify(record.mock.calls)).not.toMatch(/resp_private|private-upstream-model/);
+  });
+
+  it.each([
+    { detail: { type: 'cache_hit', reason: 'private-data' }, code: 'cache_hit' },
+    { detail: { type: 'cache_miss', reason: 'private-data' }, code: 'cache_miss' },
+    { detail: { type: 'cache_miss', reason: 'input_changed' }, code: 'input_changed' },
+    { detail: { type: 'private-data', reason: 'tools_changed' }, code: undefined },
+    { detail: ['private-data'], code: undefined },
+  ])('collects only allowed upstream categories without requesting comparisons: $code', async ({ detail, code }) => {
+    const record = vi.spyOn(cacheStats, 'record');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({
+      id: 'resp_private', status: 'completed', output, prompt_cache_diagnostics: detail,
+    }));
+    const first = context();
+    first.config.debug = false;
+    await provideResponsesResponse(first);
+    expect(record).toHaveBeenCalledOnce();
+    const usage = record.mock.calls[0][4];
+    if (code) expect(usage.diagnostic).toBe(code);
+    else expect(usage).not.toHaveProperty('diagnostic');
+    expect(usage.cacheRead).toBeUndefined();
+    expect(JSON.stringify(record.mock.calls)).not.toMatch(/private-data|resp_private/);
+    expect(requestBody(fetch)).not.toHaveProperty('prompt_cache_options');
+    expect(first.parts.some(part => part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage')).toBe(false);
   });
 
   it.each(['identity', 'expired', 'debug-off', 'no-replay', 'caching-off', 'remote-only', 'missing-latest'])(

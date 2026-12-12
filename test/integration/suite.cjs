@@ -11,6 +11,7 @@ const expectedCommands = [
   'weavenet-copilot.testConnection',
   'weavenet-copilot.compareInputTokens',
   'weavenet-copilot.showCacheStats',
+  'weavenet-copilot.showCacheDashboard',
 ];
 
 async function run() {
@@ -534,6 +535,7 @@ async function checkLiveRequestPaths(extension) {
     for (const protocol of ['Chat Completions', 'Responses', 'Claude']) {
       assert.ok(statsBeforeFailure.some(item => item.description.endsWith(protocol)), `Missing cache stats for ${protocol}`);
     }
+    await checkCacheDashboard(extension);
     const chatsBeforeKeyRemoval = requestTo('/v1/chat/completions').length;
     secrets.delete(entries[0][0]);
     let failure;
@@ -560,6 +562,52 @@ async function checkLiveRequestPaths(extension) {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     await configuration.update('profiles', previousProfiles, vscode.ConfigurationTarget.Global);
+  }
+}
+
+async function checkCacheDashboard(extension) {
+  const groups = vscode.window.tabGroups;
+  const { t } = require(path.join(extension.extensionPath, 'out', 'l10n.js'));
+  const isDashboard = tab => tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith('weavenet.cacheDashboard');
+  const tabs = () => groups.all.flatMap(group => group.tabs);
+  const reveal = async () => {
+    const active = Promise.withResolvers();
+    const check = () => {
+      const tab = groups.activeTabGroup.activeTab;
+      if (tab && isDashboard(tab)) active.resolve(tab);
+    };
+    const subscription = groups.onDidChangeTabs(check);
+    try {
+      await vscode.commands.executeCommand('weavenet-copilot.showCacheDashboard');
+      check();
+      return await within(active.promise, 'Cache diagnostics did not become the active Webview.');
+    } finally {
+      subscription.dispose();
+    }
+  };
+  const scratch = await vscode.workspace.openTextDocument({ language: 'plaintext' });
+  try {
+    const first = await reveal();
+    assert.equal(first.label, t('Cache diagnostics'));
+    const column = first.group.viewColumn;
+    await vscode.window.showTextDocument(scratch, { viewColumn: column, preview: false });
+    assert.equal(tabs().filter(isDashboard).length, 1);
+    // Older hosts may recreate Tab objects when reporting the active editor.
+    const replacements = [];
+    const subscription = groups.onDidChangeTabs(event => {
+      replacements.push(...event.opened.filter(isDashboard), ...event.closed.filter(isDashboard));
+    });
+    try {
+      const second = await reveal();
+      assert.equal(second.group.viewColumn, column);
+      assert.equal(replacements.length, 0, 'Reopening cache diagnostics should reveal the original panel.');
+      assert.equal(tabs().filter(isDashboard).length, 1, 'Only one cache dashboard should be open.');
+    } finally {
+      subscription.dispose();
+    }
+  } finally {
+    const created = tabs().filter(tab => isDashboard(tab) || tab.input?.uri?.toString() === scratch.uri.toString());
+    if (created.length) await groups.close(created, true);
   }
 }
 

@@ -15,6 +15,29 @@ function diagnostics(protocol: RelayProtocol) {
 }
 
 describe('host usage payloads', () => {
+  it('keeps diagnostic categories separate from actual token counts and ignores late updates', () => {
+    const { current } = diagnostics('Responses');
+    current.setCacheDiagnostic('private-upstream-detail');
+    expect(current.getCacheUsage()).not.toHaveProperty('diagnostic');
+    current.setCacheDiagnostic('tools_changed');
+    expect(current.getUsage()).toBeUndefined();
+    current.onOpenAIUsage({ prompt_tokens: 500, prompt_tokens_details: { cached_tokens: 300 } });
+    current.complete();
+    current.setCacheDiagnostic('cache_hit');
+    expect(current.getCacheUsage()).toEqual({ inputTotal: 500, cacheRead: 300, diagnostic: 'tools_changed' });
+    expect(current.getUsage()).toEqual({ prompt_tokens: 500, prompt_tokens_details: { cached_tokens: 300 } });
+  });
+
+  it.each([0, 40])('retains Claude uncached input %i independently of incomplete totals', input_tokens => {
+    const { current } = diagnostics('Claude');
+    current.onClaudeUsage({ input_tokens });
+    current.onClaudeUsage({ output_tokens: 1 });
+    current.setCacheDiagnostic('cache_hit');
+    expect(current.getCacheUsage()).toStrictEqual({ inputTotal: undefined, inputUncached: input_tokens,
+      cacheRead: undefined, cacheWrite: undefined });
+    expect(current.getUsage()).toEqual({ completion_tokens: 1 });
+  });
+
   it('keeps absent fields unknown and preserves reported zeros', () => {
     const { current } = diagnostics('OpenAI');
     expect(current.getUsage()).toBeUndefined();
