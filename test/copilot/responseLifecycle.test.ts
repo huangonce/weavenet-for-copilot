@@ -7,6 +7,7 @@ import { provideClaudeResponse } from '../../src/copilot/claudeResponse';
 import { provideOpenAIResponse, provideResponsesResponse } from '../../src/copilot/openaiResponse';
 import type { DebugLogger } from '../../src/copilot/requestDiagnostics';
 import { runResponseLifecycle } from '../../src/copilot/responseLifecycle';
+import { cacheStats } from '../../src/copilot/cacheStats';
 import { RelayClient } from '../../src/relay/client';
 import { RelayRequestError } from '../../src/relay/errors';
 import { fromConfiguredModel, toChatInformation } from '../../src/relay/models';
@@ -59,6 +60,7 @@ it('does not retry a rejected usage report or record a successful request', asyn
 describe.each(variants)('$apiType response lifecycle', ({ apiType, protocol, method, provide }) => {
   it.each(['completed', 'failed', 'cancelled'] as const)('includes cumulative usage once when %s', async outcome => {
     const current = context(apiType);
+    const stats = vi.spyOn(cacheStats, 'record');
     vi.spyOn(RelayClient.prototype, method).mockImplementation(async (_request: unknown, callbacks: StreamCallbacks) => {
       callbacks.onContent('private answer');
       if (apiType === 'messages') {
@@ -77,6 +79,10 @@ describe.each(variants)('$apiType response lifecycle', ({ apiType, protocol, met
     });
     if (outcome === 'completed') await provide(current);
     else await expect(provide(current)).rejects.toBeInstanceOf(Error);
+    if (outcome === 'completed') {
+      expect(stats).toHaveBeenCalledExactlyOnceWith(current.config, current.model, protocol,
+        { inputTotal: 120, cacheRead: 60, cacheWrite: 20 });
+    } else expect(stats).not.toHaveBeenCalled();
     const usageParts = current.parts.filter((part): part is vscode.LanguageModelDataPart =>
       part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage');
     expect(usageParts).toHaveLength(outcome === 'cancelled' ? 0 : 1);

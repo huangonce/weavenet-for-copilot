@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -48,6 +50,11 @@ jobs:
       - name: Run quality checks
         run: npm run check
 
+      - name: Fetch and verify pinned Agent Host sources
+        env:
+          WEAVENET_AGENT_HOST_SOURCE_TOKEN: ${{ github.token }}
+        run: node test/integration/agentHostContract.cjs
+
       - name: Verify pinned Agent Host bridge contracts
         run: npm run test:agent-host
 
@@ -56,6 +63,7 @@ jobs:
 
       - name: Run installed VSIX regression
         env:
+          WEAVENET_AGENT_HOST_OFFLINE: '1'
           VSCODE_TEST_VSIX: ${{ github.workspace }}/weavenet-for-copilot.vsix
         run: xvfb-run -a node test/integration/run.cjs
 

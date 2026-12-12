@@ -133,6 +133,12 @@ OpenAI 的 `openai.sampling: true` 明确允许采样，false 明确关闭；`sa
 
 ## 命令与诊断
 
+使用 `WeaveNet: 查看缓存统计` 可以查看当前扩展宿主中成功完成的请求，按连接、模型和协议分组。请求命中率只统计已返回有效缓存读取量的请求。整体输入复用率按有效样本的缓存读取总量除以输入总量计算，命中时复用率仅计算缓存读取量大于零的样本。缺失或异常计数单列。重启宿主后重新累计。
+
+兼容的 Responses 线路支持两个可选的模型声明。设置 `openai.promptCacheDiagnostics: true` 并打开 `debug` 和 `openaiPromptCaching` 后，可在同一对话的后续请求中使用上次成功的响应 ID 请求缓存对比。调试日志中的 `comparisonRequested` 表示是否提交了对比，`cacheDiagnostics` 表示上游返回的结果类型。`unknown` 表示没有收到可识别结果。模型名匹配情况记录为 `modelMatch`，服务层级记录为 `serviceTier`。实际用量取自响应中的 `usage`。
+
+模型的 `openai.promptCacheTTL` 可设置为 `30m` 或 `12h`，需打开 `openaiPromptCaching`。此选项独立于调试开关，启用前请核对中转支持和计费规则。两项均默认省略。
+
 命令面板保留六个主要入口：
 
 - `WeaveNet: Add Relay Connection`

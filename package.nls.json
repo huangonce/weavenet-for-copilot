@@ -1,4 +1,7 @@
 {
+  "command.showCacheStats": "WeaveNet: Show Cache Statistics",
+  "configuration.modelOpenAI.promptCacheDiagnostics.description": "With debugging and prompt caching enabled, compare consecutive Responses requests on a compatible relay. The comparison sends the prior response ID.",
+  "configuration.modelOpenAI.promptCacheTTL.description": "Optional minimum cache retention on compatible Responses routes. Verify relay support and pricing before enabling.",
   "capabilities.untrustedWorkspaces.description": "WeaveNet works in restricted mode. Request-shaping settings such as the API version, token limits, model name prefix and image-input overrides are ignored from workspace settings until you trust the workspace. Connections and API keys are always user-level.",
   "extension.displayName": "WeaveNet for Copilot",
   "extension.description": "Use models from your OpenAI-compatible AI relay directly in the Copilot Chat model picker.",

@@ -4,7 +4,9 @@ WeaveNet for Copilot 不收集遥测数据，也不运营独立的数据收集�
 
 ## 本地数据
 
-API Key 使用 VS Code SecretStorage 保存，并按扩展为每个连接生成的稳定 UUID 隔离。UUID 是普通配置身份，不是秘密。通过扩展命令删除连接时，对应 API Key 也会被删除。扩展设置由 VS Code 配置系统管理，其中包括自定义 `requestHeaders` 的名称和值；这些请求头不受 SecretStorage 保护，因此不应包含 API Key、令牌或其他敏感信息。调试日志不会记录 API Key、提示词正文、图片、视觉代理缓存键、图片摘要或生成的图片描述。
+API Key 使用 VS Code SecretStorage 保存，绑定连接 UUID 和规范化后的中转地址。升级时，旧密钥首次绑定到当时配置的地址。通过扩展命令删除连接时，对应 API Key 也会被删除。扩展设置由 VS Code 配置系统管理，其中包括自定义 `requestHeaders` 的名称和值。这些请求头不受 SecretStorage 保护，请避免填写 API Key、令牌或其他敏感信息。
+
+缓存统计仅在当前扩展宿主内存中保留最近使用的 128 个分组。开启调试时，扩展用进程内随机密钥计算请求前缀的脱敏摘要。仅当本地模型开启 `openai.promptCacheDiagnostics` 且启用调试和提示词缓存时，扩展才会在可续接的 Responses 请求中向原线路提交上轮响应 ID 作对比。ID 在进程内最多保留 30 分钟和 256 条，对话载体仅保存随机索引。可选的 `promptCacheTTL` 控制上游缓存保留请求，具体保留规则由服务商决定。
 
 每条连接最后一次成功发现的模型目录保存在 VS Code `globalState`，用于扩展重启后离线恢复。v3 快照只保存一份目录，最多 2000 个条目，包含模型 ID、API、能力和预算等模型元数据，不保存对话或请求正文。快照身份使用 SecretStorage 中的随机 pepper 对连接配置和当前凭据计算 HMAC；API Key 本身不写入快照。只有身份匹配的旧 v2 记录才可升级，无法验证身份的 v1 不会恢复。通过扩展删除连接、移除密钥或清空连接时会清除对应目录数据。
 

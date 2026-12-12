@@ -20,6 +20,7 @@ import { errorMessage, queueConnectionMutation, runConnectionMutation, saveProfi
 import { createStatusBarItem, renderStatus } from '../src/ui/statusBarPresenter';
 import type { ConnectionProfile } from '../src/config/config';
 import { getProfileConfiguration } from '../src/config/config';
+import { cacheStats } from '../src/copilot/cacheStats';
 import type { WeaveNetChatProvider } from '../src/copilot/provider';
 import { ConnectionTestError } from '../src/copilot/connection';
 import type { ConnectionStatus } from '../src/copilot/connectionRuntimeManager';
@@ -794,7 +795,7 @@ describe('command registration', () => {
 
     const disposable = registerConnectionCommands({ subscriptions: [] } as never, provider);
 
-    expect(register).toHaveBeenCalledTimes(15);
+    expect(register).toHaveBeenCalledTimes(16);
     expect(registered).toEqual([
       'weavenet-copilot.setRelayKey',
       'weavenet-copilot.clearRelayKey',
@@ -805,6 +806,7 @@ describe('command registration', () => {
       'weavenet-copilot.clearAllConnections',
       'weavenet-copilot.testConnection',
       'weavenet-copilot.compareInputTokens',
+      'weavenet-copilot.showCacheStats',
       'weavenet-copilot.manageConnections',
       'weavenet-copilot.refreshModels',
       'weavenet-copilot.refreshModelMetadata',
@@ -843,6 +845,20 @@ describe('command handlers and the management menu', () => {
 
     await handlers.get('weavenet-copilot.openSettings')!();
     expect(execute).toHaveBeenCalledWith('workbench.action.openSettings', 'weavenet-copilot');
+  });
+
+  it('opens local cache usage from both command and management menu', async () => {
+    const provider = providerFixture();
+    const handlers = registerAll(provider);
+    const info = vi.spyOn(vscode.window, 'showInformationMessage');
+    const row = { label: '[WN] Example', description: 'Work · Responses', detail: 'Reuse', summary: 'Usage details' };
+    vi.spyOn(cacheStats, 'items').mockReturnValueOnce([]).mockReturnValueOnce([row]);
+    await handlers.get('weavenet-copilot.showCacheStats')!();
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('No WeaveNet requests'));
+    vi.spyOn(vscode.window, 'showQuickPick').mockResolvedValueOnce({ command: 'cacheStats' } as never).mockResolvedValueOnce(row as never);
+    await handlers.get('weavenet-copilot.manageConnections')!();
+    expect(info).toHaveBeenCalledWith('[WN] Example · Work · Responses', { modal: true, detail: 'Usage details' });
+    expect(provider.refreshModels).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1016,7 +1032,7 @@ describe('command handlers and the management menu', () => {
     await registerAll(providerFixture()).get('weavenet-copilot.manageConnections')!();
 
     const commands = (pick.mock.calls[0][0] as unknown as { command: string }[]).map(item => item.command);
-    expect(commands).toEqual(['add', 'refresh', 'refreshOne', 'setKey', 'clearKey', 'edit', 'copy', 'test', 'tokens', 'delete', 'clearAll', 'metadata', 'vision']);
+    expect(commands).toEqual(['add', 'refresh', 'refreshOne', 'setKey', 'clearKey', 'edit', 'copy', 'test', 'tokens', 'cacheStats', 'delete', 'clearAll', 'metadata', 'vision']);
     expect(new Set(commands).size).toBe(commands.length);
   });
 });

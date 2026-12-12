@@ -5,6 +5,7 @@ import { ClaudeRefusalError } from '../relay/claude';
 import { t } from '../l10n';
 import { toLanguageModelError } from './connection';
 import { createRequestDiagnostics } from './requestDiagnostics';
+import { cacheStats } from './cacheStats';
 import type { DebugLogger, RequestDiagnostics } from './requestDiagnostics';
 import { ResponsePartEmitter } from './responsePartEmitter';
 import type { CanonicalChatRequestSnapshot, CanonicalChatResponseOptions } from './canonicalRequest';
@@ -52,6 +53,7 @@ export async function runResponseLifecycle(
     output.flush();
     reportUsage();
     diagnostics.complete();
+    cacheStats.record(config, model, protocol, diagnostics.getCacheUsage());
   } catch (error) {
     if (token.isCancellationRequested) {
       output.discard();

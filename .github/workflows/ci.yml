@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -35,8 +37,23 @@ jobs:
       - name: Run quality checks
         run: npm run check
 
+      - name: Fetch and verify pinned Agent Host sources
+        env:
+          WEAVENET_AGENT_HOST_SOURCE_TOKEN: ${{ github.token }}
+        run: node test/integration/agentHostContract.cjs
+
       - name: Verify pinned Agent Host bridge contracts
         run: npm run test:agent-host
+
+      - name: Share verified Agent Host sources with the host matrix
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-host-contract-${{ github.sha }}
+          path: |
+            .tmp/agent-host-contract/*/byokResponsesTranslation.ts
+            .tmp/agent-host-contract/*/agentHostByokLmHandler.ts
+          include-hidden-files: true
+          if-no-files-found: error
 
       - name: Package extension
         run: npm run package -- --out weavenet-for-copilot.vsix
@@ -77,6 +94,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -92,8 +111,15 @@ jobs:
         with:
           name: weavenet-for-copilot-${{ github.sha }}
 
+      - name: Restore pinned Agent Host sources
+        uses: actions/download-artifact@v4
+        with:
+          name: agent-host-contract-${{ github.sha }}
+          path: .tmp/agent-host-contract
+
       - name: Run installed VSIX regression
         env:
+          WEAVENET_AGENT_HOST_OFFLINE: '1'
           VSCODE_VERSION: ${{ matrix.vscodeVersion }}
           VSCODE_TEST_VSIX: ${{ github.workspace }}/weavenet-for-copilot.vsix
         run: xvfb-run -a node test/integration/run.cjs

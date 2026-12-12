@@ -36,7 +36,7 @@ async function sourceFile(name, options) {
     if (options.offline || process.env.WEAVENET_AGENT_HOST_OFFLINE === '1') {
       throw new Error(`Pinned Agent Host source is not cached: ${filename}. Run npm run test:agent-host once online.`, { cause: error });
     }
-    source = await downloadSource(spec.path, options.fetch ?? fetch);
+    source = await downloadSource(spec.path, options.fetch ?? fetch, options.sourceToken);
     verifySource(name, source);
     await fs.mkdir(path.dirname(filename), { recursive: true });
     await fs.writeFile(filename, source, { flag: 'wx' }).catch(error => {
@@ -49,15 +49,18 @@ async function sourceFile(name, options) {
   return source;
 }
 
-async function downloadSource(file, request) {
+async function downloadSource(file, request, sourceToken) {
+  const contentsUrl = `https://api.github.com/repos/microsoft/vscode/contents/${file}?ref=${COMMIT}`;
   const urls = [
     `https://raw.githubusercontent.com/microsoft/vscode/${COMMIT}/${file}`,
-    `https://api.github.com/repos/microsoft/vscode/contents/${file}?ref=${COMMIT}`,
+    contentsUrl,
   ];
   for (const url of urls) {
     try {
+      const headers = { Accept: 'application/vnd.github.raw+json' };
+      if (url === contentsUrl && sourceToken) headers.Authorization = `Bearer ${sourceToken}`;
       const response = await request(url, {
-        signal: AbortSignal.timeout(30_000), headers: { Accept: 'application/vnd.github.raw+json' },
+        signal: AbortSignal.timeout(30_000), headers, redirect: 'error',
       });
       if (response.ok) return await response.text();
       await response.body?.cancel();
@@ -66,6 +69,16 @@ async function downloadSource(file, request) {
       if (url === urls[1]) throw error;
     }
   }
+}
+
+// Only the standalone CI fetch step reads the token. It verifies the source
+// bytes without evaluating them, and the extension host rechecks each digest.
+if (require.main === module) {
+  const sourceToken = process.env.WEAVENET_AGENT_HOST_SOURCE_TOKEN;
+  Promise.all(Object.keys(SOURCE_FILES).map(name => sourceFile(name, { sourceToken }))).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }
 
 function verifySource(name, source) {

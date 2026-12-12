@@ -140,6 +140,8 @@ export interface OpenAIRequestCapabilities {
   /** Defaults to max_tokens for compatibility when sendMaxTokens is enabled. */
   tokenLimitField?: 'max_tokens' | 'max_completion_tokens' | 'omit';
   promptCacheKey?: boolean;
+  promptCacheDiagnostics?: boolean;
+  promptCacheTTL?: '30m' | '12h';
   /** Enables user-initiated diagnostics through POST /responses/input_tokens. */
   tokenCounting?: boolean;
   store?: boolean;
@@ -281,6 +283,10 @@ export interface ResponsesRequest {
   parallel_tool_calls?: boolean;
   /** Cache-affinity routing hint; same semantics as the Chat Completions field. */
   prompt_cache_key?: string;
+  prompt_cache_options?: {
+    ttl?: '30m' | '12h';
+    comparison_response_id?: string;
+  };
   /** Extra fields to include on output items, e.g. `["reasoning.encrypted_content"]`. */
   include?: string[];
   text?: { format?: { type: 'text' } };
@@ -335,6 +341,9 @@ export type ResponsesOutputItem =
 
 export interface ResponsesFullResponse {
   id?: string;
+  model?: string;
+  service_tier?: string;
+  prompt_cache_diagnostics?: unknown;
   object?: string;
   status?: 'completed' | 'failed' | 'in_progress' | 'incomplete' | 'cancelled';
   incomplete_details?: { reason?: unknown } | null;
@@ -359,14 +368,7 @@ export interface ResponsesStreamEvent {
   /** Complete arguments for function_call_arguments.done events. */
   arguments?: string;
   item?: ResponsesOutputItem;
-  response?: {
-    id?: string;
-    status?: ResponsesFullResponse['status'];
-    incomplete_details?: ResponsesFullResponse['incomplete_details'];
-    error?: ResponsesFullResponse['error'];
-    usage?: ResponsesUsage;
-    output?: ResponsesOutputItem[];
-  };
+  response?: ResponsesFullResponse;
   error?: { code?: string; message?: string; param?: string; type?: string };
   usage?: ResponsesUsage;
 }
@@ -532,12 +534,15 @@ export interface ResponsesSseTrace {
   readonly completedOutput?: Readonly<Record<string, number>> | 'missing' | 'invalid';
 }
 
+export type ResponsesMetadata = Pick<ResponsesFullResponse, 'id' | 'model' | 'service_tier' | 'prompt_cache_diagnostics'>;
+
 export interface StreamCallbacks {
   onContent(text: string): void;
   onReasoning(text: string): void;
   onToolCall(toolCall: ToolCall): void;
   /** Complete native output for replay, including reasoning and encrypted content. */
   onResponsesOutputItems?(items: readonly ResponsesOutputItem[]): void;
+  onResponsesMetadata?(metadata: ResponsesMetadata): void;
   /** Temporary protocol diagnostics containing only event types and output item counts. */
   onResponsesSseTrace?(trace: ResponsesSseTrace): void;
   onClaudeAssistantContent?(blocks: readonly ClaudeContentBlock[]): void;

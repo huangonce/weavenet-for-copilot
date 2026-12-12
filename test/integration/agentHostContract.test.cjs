@@ -103,14 +103,19 @@ test('the GitHub API fallback after 429 is still subject to the pinned digest', 
   const root = await fs.mkdtemp(path.join(DEFAULT_CACHE, 'retry-'));
   const seen = [];
   try {
-    const request = async url => {
-      seen.push(url);
+    const request = async (url, { headers, redirect }) => {
+      seen.push({ url, headers, redirect });
       if (url.startsWith('https://raw.githubusercontent.com/')) return new Response(null, { status: 429 });
       return new Response('invalid upstream content');
     };
     if (process.env.WEAVENET_AGENT_HOST_OFFLINE === '1') return;
-    await assert.rejects(loadOfficialAgentHost({ cacheDir: root, fetch: request }), /integrity mismatch/);
-    assert.ok(seen.some(url => url.startsWith('https://api.github.com/repos/microsoft/vscode/contents/')));
+    await assert.rejects(loadOfficialAgentHost({ cacheDir: root, fetch: request, sourceToken: 'fixture' }), /integrity mismatch/);
+    assert.ok(seen.some(({ url }) => url.startsWith('https://api.github.com/repos/microsoft/vscode/contents/')));
+    for (const { url, headers, redirect } of seen) {
+      assert.equal(redirect, 'error');
+      assert.equal(headers.Authorization, url.startsWith('https://api.github.com/repos/microsoft/vscode/contents/')
+        ? 'Bearer fixture' : undefined);
+    }
     assert.deepEqual(await fs.readdir(root), []);
   } finally {
     await fs.rmdir(root);

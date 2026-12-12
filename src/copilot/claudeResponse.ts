@@ -6,13 +6,7 @@ import { supportsImageInputForRoutedModel, supportsToolCallingForModel } from '.
 import type { ClaudeRequest } from '../relay/types';
 import { convertClaudeMessages, convertClaudeTools } from './convert';
 import { claudePrefix, validateClaudePrefixes } from './claudePrefix';
-import {
-  clampClaudeTemperature,
-  getConfiguredMaxOutputTokens,
-  getConfiguredReasoningEffort,
-  getConfiguredSampling,
-  toClaudeThinking,
-} from './helpers';
+import { resolveClaudeRequestCapabilities } from './requestCapabilities';
 import type { DebugLogger } from './requestDiagnostics';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
@@ -23,7 +17,7 @@ import { runResponseLifecycle } from './responseLifecycle';
 import type { ProtocolResponseContext } from './responseLifecycle';
 
 export async function provideClaudeResponse(context: ProtocolResponseContext): Promise<void> {
-  const { config, routedModel, model, messages, options, token, apiKey, debug } = context;
+  const { config, routedModel, messages, options, token, apiKey, debug } = context;
   // Without the host carrier no signed thinking block can survive a turn, so
   // native thinking is disabled for the request instead of failing it.
   const replayAvailable = hasProtocolReplayCarrier();
@@ -35,16 +29,9 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
     ? convertClaudeTools(options.tools, explicitCaching, config.claudePromptCachingTTL)
     : undefined;
   const required = !!tools?.length && options.toolMode === vscode.LanguageModelChatToolMode.Required;
-  const thinkingMode = routedModel.claude?.thinkingMode;
-  const manual = thinkingMode === 'manual';
-  const forcedAllowed = routedModel.claude?.forcedToolChoice ?? manual;
+  const { thinkingMode, thinking, forcedAllowed, maxOutputTokens, sampling } =
+    resolveClaudeRequestCapabilities(context, required, replayAvailable);
   if (required && !forcedAllowed) throw new vscode.LanguageModelError('This model has not declared support for Required/forced tool choice. Select Auto tool mode or a supported model.');
-  const maxOutputTokens = getConfiguredMaxOutputTokens(model.maxOutputTokens, config.maxOutputTokens, options);
-  const sampling = getConfiguredSampling(config, options);
-  // A generic reasoning flag does not imply support for a manual token budget.
-  const thinking = !thinkingMode || !replayAvailable || (required && manual) ? undefined : toClaudeThinking(
-    getConfiguredReasoningEffort(routedModel, options), maxOutputTokens, thinkingMode,
-  );
   const lastAssistant = [...messages.messages].reverse().find((message) => message.role === 'assistant');
   const continuingThinking = lastAssistant?.content.some((part) => part.kind === 'thinking'
     && part.protocolReplay?.apiType === 'messages' && part.protocolReplay.identity === context.protocolIdentity
@@ -71,8 +58,7 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
     stream: true,
     ...(automaticCaching ? { cache_control: { type: 'ephemeral' as const,
       ...(config.claudePromptCachingTTL === '1h' ? { ttl: '1h' as const } : {}) } } : {}),
-    temperature: !thinking && (routedModel.claude?.sampling ?? manual) ? clampClaudeTemperature(sampling.temperature) : undefined,
-    top_p: !thinking && (routedModel.claude?.sampling ?? manual) ? sampling.top_p : undefined,
+    ...sampling,
     ...(tools?.length ? {
       tools,
       // Anthropic extended thinking is incompatible with forced tool choice.

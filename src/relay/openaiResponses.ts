@@ -278,6 +278,7 @@ function processResponsesSseData(
       }
       state.parts = output.parts;
       callbacks.onResponsesOutputItems?.(outputItems);
+      reportResponsesMetadata(event.response, callbacks);
       state.termination = termination;
       // Even item/argument "done" events can contain truncated JSON when the
       // response ends incomplete. Only a completed response releases calls.
@@ -300,6 +301,12 @@ function reportIncompleteReason(details: ResponsesFullResponse['incomplete_detai
     || reason === 'steered' || reason === 'reasoning_deadline_exceeded') {
     callbacks.onOpenAIFinishReason?.(reason);
   }
+}
+
+function reportResponsesMetadata(response: ResponsesFullResponse | undefined, callbacks: StreamCallbacks): void {
+  if (!response || !callbacks.onResponsesMetadata) return;
+  const { id, model, service_tier, prompt_cache_diagnostics } = response;
+  callbacks.onResponsesMetadata({ id, model, service_tier, prompt_cache_diagnostics });
 }
 
 function emitResponseMessage(item: ResponsesOutputItem, callbacks: StreamCallbacks): number {
@@ -380,6 +387,7 @@ export async function processResponsesFullResponse(
     const replay = new ResponsesReplayCollector();
     callbacks.onResponsesOutputItems(replay.finish(payload.output));
   }
+  reportResponsesMetadata(payload, callbacks);
   // A reasoning model may spend the entire budget before producing visible
   // text. Propagate truncation to the provider even when output is empty.
   if (parts === 0 && payload.status !== 'incomplete' && !(allowEmptyOutput && payload.status === 'completed')) {

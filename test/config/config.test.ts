@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
+import { resolveCacheCapabilities } from '../../src/copilot/modelCapabilities';
+import { fromConfiguredModel } from '../../src/relay/models';
 import {
   getConfig,
   isValidProfileId,
@@ -13,6 +15,20 @@ const PERSONAL_ID = '22222222-2222-4222-8222-222222222222';
 afterEach(() => vi.restoreAllMocks());
 
 describe('connection profiles', () => {
+  it('requires local per-route consent for optional comparison and retention', () => {
+    vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({ get: () => undefined } as never);
+    const openai = { promptCacheDiagnostics: true, promptCacheTTL: '30m' as const };
+    const model = fromConfiguredModel({ id: 'test', apiType: 'responses', openai });
+    const config = { ...getConfig(), debug: true };
+    expect(resolveCacheCapabilities(config, model)).toEqual({ sendKey: false, compare: false, ttl: undefined });
+    const [profile] = normalizeConnectionProfiles([{ id: WORK_ID, name: 'relay', baseUrl: 'https://relay.example.test/v1',
+      apiType: 'responses', models: [{ id: 'test', openai }, { id: 'test', apiType: 'chat-completions', openai: { promptCacheDiagnostics: false } }] }]);
+    const optedIn = { ...getConfig(profile), debug: true };
+    expect(resolveCacheCapabilities(optedIn, model)).toEqual({ sendKey: false, compare: true, ttl: '30m' });
+    expect(resolveCacheCapabilities({ ...optedIn, debug: false }, model).compare).toBe(false);
+    expect(resolveCacheCapabilities({ ...optedIn, openaiPromptCaching: false }, model)).toEqual({ sendKey: false, compare: false, ttl: undefined });
+  });
+
   it('normalizes valid profiles and rejects invalid or duplicate identities', () => {
     const profiles = normalizeConnectionProfiles([
       {

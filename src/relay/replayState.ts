@@ -15,6 +15,8 @@ export interface ProtocolReplayState {
   readonly claude?: readonly ClaudeContentBlock[];
   readonly chat?: ChatMessage;
   readonly responses?: readonly ResponsesOutputItem[];
+  /** Random reference to a bounded, process-local cache diagnostics baseline. */
+  readonly cacheBaseline?: string;
 }
 
 export class ReplayBudget {

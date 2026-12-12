@@ -1,4 +1,5 @@
 import type { ExtensionConfig } from '../config/config';
+import type { CacheUsage } from './cacheStats';
 import { RelayRequestError, RelayResponseParseError, RelayStreamError } from '../relay/errors';
 import { RelayTimeoutError } from '../relay/http';
 import { InvalidToolArgumentsError } from './helpers';
@@ -24,6 +25,7 @@ export interface RequestDiagnostics {
   onResponsesSseTrace: (trace: ResponsesSseTrace) => void;
   onClaudeUsage: (usage: ClaudeUsage, responseId?: string) => void;
   getUsage(): OpenAIUsage | undefined;
+  getCacheUsage(): CacheUsage;
   onResponse: (protocol: RelayProtocol, status: number, contentType: string, metadata?: ResponseDiagnosticsMetadata) => void;
   onStreamEnd: (protocol: RelayProtocol, terminalEvent: '[DONE]' | 'finish_reason' | 'message_stop' | 'completed' | 'incomplete') => void;
   complete(): void;
@@ -145,6 +147,9 @@ export function createRequestDiagnostics(
       });
       if (!settled && typeof responseId === 'string' && responseId) usageResponseId = responseId;
     },
+    getCacheUsage: () => ({
+      inputTotal: totalInputTokens(protocol, usage), cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+    }),
     getUsage: () => {
       const inputTotal = totalInputTokens(protocol, usage);
       const total = usage.total ?? sumKnownCounts(inputTotal, usage.output);

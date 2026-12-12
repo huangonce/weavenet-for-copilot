@@ -22,6 +22,8 @@ export function normalizeOpenAIRequestCapabilities(value: unknown): OpenAIReques
   const result: OpenAIRequestCapabilities = {
     tokenLimitField,
     promptCacheKey: optionalBoolean(record.promptCacheKey),
+    promptCacheDiagnostics: optionalBoolean(record.promptCacheDiagnostics),
+    promptCacheTTL: record.promptCacheTTL === '30m' || record.promptCacheTTL === '12h' ? record.promptCacheTTL : undefined,
     tokenCounting: optionalBoolean(record.tokenCounting),
     store: optionalBoolean(record.store),
     strictTools: optionalBoolean(record.strictTools),

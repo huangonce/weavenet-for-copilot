@@ -1,5 +1,62 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
-import type { ResponsesRequest } from '../relay/types';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import type { ResponsesMetadata, ResponsesRequest } from '../relay/types';
+import type { CanonicalChatRequestSnapshot } from './canonicalRequest';
+
+const MAX_BASELINES = 256;
+const BASELINE_TTL_MS = 30 * 60_000;
+const SERVICE_TIERS = new Set(['auto', 'default', 'flex', 'scale', 'priority', 'fast', 'ultrafast']);
+const DIAGNOSTIC_TYPES = new Set(['cache_hit', 'cache_miss', 'comparison_response_not_found', 'unavailable']);
+const MISS_REASONS = new Set([
+  'model_changed', 'prompt_cache_key_changed', 'service_tier_changed', 'tools_changed', 'text_format_changed',
+  'reasoning_effort_changed', 'verbosity_changed', 'context_compacted', 'input_changed',
+]);
+
+/** Only the opaque reference crosses the host-history boundary. */
+export class ResponsesCacheBaselines {
+  private readonly entries = new Map<string, { identity: string; id: string; timer: NodeJS.Timeout }>();
+
+  lookup(messages: CanonicalChatRequestSnapshot, identity: string): string | undefined {
+    const last = messages.messages.findLast(message => message.role === 'assistant');
+    const part = last?.content.findLast(candidate => candidate.kind === 'thinking' && candidate.protocolReplay !== undefined);
+    const replay = part?.kind === 'thinking' ? part.protocolReplay : undefined;
+    if (replay?.apiType !== 'responses' || replay.identity !== identity || typeof replay.cacheBaseline !== 'string') return undefined;
+    const entry = this.entries.get(replay.cacheBaseline);
+    return entry?.identity === identity ? entry.id : undefined;
+  }
+
+  prepare(identity: string, id: string | undefined) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/u.test(id)) return undefined;
+    const reference = randomUUID();
+    // Defer registration until tool, replay and usage publication have all succeeded.
+    const commit = () => {
+      if (this.entries.size >= MAX_BASELINES) {
+        const oldest = this.entries.keys().next().value!;
+        clearTimeout(this.entries.get(oldest)!.timer);
+        this.entries.delete(oldest);
+      }
+      const timer = setTimeout(() => this.entries.delete(reference), BASELINE_TTL_MS);
+      timer.unref();
+      this.entries.set(reference, { identity, id, timer });
+    };
+    return { reference, commit };
+  }
+}
+
+/** Never include response IDs, upstream model strings, or free-form diagnostics. */
+export function formatResponsesMetadata(request: ResponsesRequest, metadata: ResponsesMetadata): string {
+  const modelMatch = typeof metadata.model === 'string' && metadata.model ? metadata.model === request.model : 'unknown';
+  const serviceTier = metadata.service_tier && SERVICE_TIERS.has(metadata.service_tier) ? metadata.service_tier : 'unknown';
+  const raw = metadata.prompt_cache_diagnostics;
+  const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
+  const type = typeof data?.type === 'string' && DIAGNOSTIC_TYPES.has(data.type) ? data.type : 'unknown';
+  const comparisonRequested = Boolean(request.prompt_cache_options?.comparison_response_id);
+  const summary = `modelMatch=${modelMatch} serviceTier=${serviceTier} comparisonRequested=${comparisonRequested} cacheDiagnostics=${type}`;
+  if (!data || type !== 'cache_miss') return summary;
+  const reason = typeof data.reason === 'string' && MISS_REASONS.has(data.reason) ? data.reason : 'unknown';
+  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 'n/a';
+  return `${summary} reason=${reason} comparisonReusableTokens=${count(data.comparison_reusable_tokens)}`
+    + ` cacheMissedTokens=${count(data.cache_missed_tokens)}`;
+}
 
 /** A single debug-enabled extension host can compare signatures across requests. */
 export class ResponsesCacheDiagnostics {
@@ -12,7 +69,7 @@ export class ResponsesCacheDiagnostics {
   }
 
   summarize(request: ResponsesRequest) {
-    const { model, input, instructions, tools, ...options } = request;
+    const { model, input, instructions, tools, prompt_cache_options, ...options } = request;
     const items = typeof input === 'string' ? [input] : input;
     let start = 0;
     for (const item of items) {
@@ -45,7 +102,7 @@ export class ResponsesCacheDiagnostics {
       developer: start ? this.sign('developer', JSON.stringify(items.slice(0, start))) : null,
       instructions: instructions === undefined ? null : this.sign('instructions', JSON.stringify(instructions)),
       tools: tools === undefined ? null : this.sign('tools', JSON.stringify(tools)),
-      options: this.sign('options', JSON.stringify([model, options])),
+      options: this.sign('options', JSON.stringify([model, options, prompt_cache_options?.ttl])),
       historyItems,
       historyPrefixes,
     };

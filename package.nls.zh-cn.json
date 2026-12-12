@@ -1,4 +1,7 @@
 {
+  "command.showCacheStats": "WeaveNet: 查看缓存统计",
+  "configuration.modelOpenAI.promptCacheDiagnostics.description": "开启调试和提示词缓存后，在兼容的 Responses 线路上发送上一轮响应 ID 比较缓存差异。",
+  "configuration.modelOpenAI.promptCacheTTL.description": "为兼容的 Responses 线路指定最短缓存保留时间。启用前请确认中转支持情况和计费规则。",
   "capabilities.untrustedWorkspaces.description": "WeaveNet 可在受限模式下使用。信任工作区之前，工作区设置中的 API 版本、Token 上限、模型名称前缀和图片输入覆盖等影响请求内容的选项不会生效。连接和 API 密钥始终保存在用户级别。",
   "extension.displayName": "WeaveNet for Copilot",
   "extension.description": "将 OpenAI 兼容 AI 中转站的模型直接接入 Copilot Chat 模型选择器。",

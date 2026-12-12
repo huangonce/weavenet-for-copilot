@@ -2,7 +2,7 @@
   "name": "weavenet-for-copilot",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.9.9",
+  "version": "0.10.0",
   "publisher": "huangonce",
   "icon": "resources/icon.png",
   "author": "huangonce",
@@ -129,6 +129,10 @@
         "title": "%command.openSettings%"
       },
       {
+        "command": "weavenet-copilot.showCacheStats",
+        "title": "%command.showCacheStats%"
+      },
+      {
         "command": "weavenet-copilot.showDebugLog",
         "title": "%command.showDebugLog%"
       }
@@ -224,6 +228,15 @@
                         },
                         "promptCacheKey": {
                           "type": "boolean"
+                        },
+                        "promptCacheDiagnostics": {
+                          "type": "boolean",
+                          "description": "%configuration.modelOpenAI.promptCacheDiagnostics.description%"
+                        },
+                        "promptCacheTTL": {
+                          "type": "string",
+                          "enum": ["30m", "12h"],
+                          "description": "%configuration.modelOpenAI.promptCacheTTL.description%"
                         },
                         "tokenCounting": {
                           "type": "boolean",

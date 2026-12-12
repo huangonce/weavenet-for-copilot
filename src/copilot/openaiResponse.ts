@@ -6,21 +6,18 @@ import {
   supportsImageInputForRoutedModel,
   supportsToolCallingForModel,
 } from '../relay/models';
-import type { ChatRequest, ReasoningEffort, ResponsesRequest, RoutedModel } from '../relay/types';
+import type { ChatRequest, ReasoningEffort, ResponsesRequest } from '../relay/types';
 import {
   convertMessages,
   convertResponsesInput,
   convertResponsesTools,
   convertTools,
 } from './convert';
-import {
-  getConfiguredMaxOutputTokens,
-  getConfiguredReasoningEffort,
-  getConfiguredSampling,
-  parseToolArguments,
-} from './helpers';
+import { parseToolArguments } from './helpers';
+import { resolveDeveloperRole, resolveOpenAIRequestCapabilities } from './requestCapabilities';
 import type { DebugLogger } from './requestDiagnostics';
-import { ResponsesCacheDiagnostics } from './responsesCacheDiagnostics';
+import { formatResponsesMetadata, ResponsesCacheBaselines, ResponsesCacheDiagnostics } from './responsesCacheDiagnostics';
+import { resolveCacheCapabilities } from './modelCapabilities';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
 import { hasProtocolReplayCarrier, prepareProtocolTools, reconcileProtocolText, reportProtocolReplay, warnProtocolReplayUnavailable } from './protocolState';
@@ -30,9 +27,10 @@ import { runResponseLifecycle } from './responseLifecycle';
 import type { ProtocolResponseContext } from './responseLifecycle';
 
 let cacheDiagnostics: ResponsesCacheDiagnostics | undefined;
+const cacheBaselines = new ResponsesCacheBaselines();
 
 export async function provideOpenAIResponse(context: ProtocolResponseContext): Promise<void> {
-  const { config, routedModel, model, messages, options, token, apiKey, debug } = context;
+  const { config, routedModel, messages, options, token, apiKey, debug } = context;
   const tools = supportsToolCallingForModel(routedModel, config)
     ? convertTools(options.tools, routedModel.openai?.strictTools === true)
     : undefined;
@@ -43,7 +41,7 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
     requestTimeoutMs: config.requestTimeoutMs,
     streamIdleTimeoutMs: config.streamIdleTimeoutMs,
   });
-  const promptCacheKey = config.openaiPromptCaching && supportsPromptCacheKey(routedModel, config)
+  const promptCacheKey = resolveCacheCapabilities(config, routedModel).sendKey
     ? getOpenAIPromptCacheKey(config)
     : undefined;
   const replayReasoningContent = routedModel.openai?.replayReasoningContent === true;
@@ -55,27 +53,20 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
   const convertedMessages = convertMessages(
     messages,
     supportsImageInputForRoutedModel(routedModel, config),
-    routedModel.openai?.developerRole === true,
+    resolveDeveloperRole(routedModel),
     replayReasoningContent, context.protocolIdentity, routedModel.openai?.imageCompatibility === 'legacy-relay',
   );
   const hasImageInput = convertedMessages.some((message) =>
     Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url'));
-  const reasoningEffort = getConfiguredReasoningEffort(routedModel, options);
-  const useImageHints = !hasImageInput || routedModel.openai?.imageCompatibility !== 'legacy-relay';
-  const maxOutputTokens = getConfiguredMaxOutputTokens(model.maxOutputTokens, config.maxOutputTokens, options);
-  const tokenLimit = useImageHints && (config.sendMaxTokens || options.modelOptions?.max_tokens !== undefined)
-    ? createTokenLimit(routedModel, maxOutputTokens)
-    : {};
-  const sampling = getConfiguredSampling(config, options);
+  const { sampling, reasoningEffort, tokenLimit, useImageHints } = resolveOpenAIRequestCapabilities(context, hasImageInput);
   // Standard images keep supported parameters. A relay-specific omission
   // policy must be selected explicitly instead of overriding every image request.
   const request: ChatRequest = {
     model: routedModel.upstreamId,
     messages: convertedMessages,
     stream: true,
-    temperature: allowsSampling(routedModel, reasoningEffort) ? sampling.temperature : undefined,
-    // OpenAI recommends changing temperature or top_p, but not both.
-    top_p: allowsSampling(routedModel, reasoningEffort) ? sampling.top_p : undefined,
+    temperature: sampling.temperature,
+    top_p: sampling.top_p,
     ...(tools?.length ? {
       tools,
       tool_choice: options.toolMode === vscode.LanguageModelChatToolMode.Required ? 'required' : 'auto',
@@ -156,7 +147,7 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
  * reasoning survives without server-side storage.
  */
 export async function provideResponsesResponse(context: ProtocolResponseContext): Promise<void> {
-  const { config, routedModel, model, messages, options, token, apiKey, debug } = context;
+  const { config, routedModel, messages, options, token, apiKey, debug } = context;
   const supportsImageInput = supportsImageInputForRoutedModel(routedModel, config);
   const tools = supportsToolCallingForModel(routedModel, config)
     ? convertResponsesTools(options.tools, routedModel.openai?.strictTools === true)
@@ -171,40 +162,34 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
   const replayAvailable = hasProtocolReplayCarrier();
   if (!replayAvailable) warnProtocolReplayUnavailable('Responses');
   const encryptedReasoning = routedModel.openai?.encryptedReasoning === true;
-  const promptCacheKey = config.openaiPromptCaching && supportsPromptCacheKey(routedModel, config)
-    ? getOpenAIPromptCacheKey(config)
-    : undefined;
+  const cache = resolveCacheCapabilities(config, routedModel);
+  const promptCacheKey = cache.sendKey ? getOpenAIPromptCacheKey(config) : undefined;
   const { input, instructions } = convertResponsesInput(
     messages,
     supportsImageInput,
     routedModel.openai?.replayReasoningContent === true,
     routedModel.openai?.assistantPhase !== false,
     encryptedReasoning, context.protocolIdentity,
-    { leadingInstructionsAsDeveloper: routedModel.openai?.developerRole !== false },
+    { leadingInstructionsAsDeveloper: resolveDeveloperRole(routedModel) },
   );
   const hasImageInput = input.some((item) =>
     'content' in item && Array.isArray(item.content) && item.content.some((part) => part.type === 'input_image'));
-  const reasoningEffort = getConfiguredReasoningEffort(routedModel, options);
-  // Reasoning and summaries are distinct capabilities. Unknown summary
-  // support stays omitted even when the model supports reasoning.
-  const reasoningSummary = routedModel.thinking === true && routedModel.openai?.reasoningSummary === true;
-  const useImageHints = !hasImageInput || routedModel.openai?.imageCompatibility !== 'legacy-relay';
-  const maxOutputTokens = getConfiguredMaxOutputTokens(model.maxOutputTokens, config.maxOutputTokens, options);
-  const tokenLimit = useImageHints && (config.sendMaxTokens || options.modelOptions?.max_tokens !== undefined)
-    ? createResponsesTokenLimit(routedModel, maxOutputTokens)
-    : {};
-  const sampling = getConfiguredSampling(config, options);
+  const { sampling, reasoningEffort, reasoningSummary, tokenLimit, useImageHints } = resolveOpenAIRequestCapabilities(context, hasImageInput);
+  const compare = useImageHints && cache.compare && replayAvailable && options.includeEncryptedThinking !== false;
+  const comparisonId = compare ? cacheBaselines.lookup(messages, context.protocolIdentity) : undefined;
   const request: ResponsesRequest = {
     model: routedModel.upstreamId,
     input,
     stream: true,
     store: false,
     ...(useImageHints && promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+    ...(useImageHints && (cache.ttl || comparisonId) ? {
+      prompt_cache_options: { ttl: cache.ttl, comparison_response_id: comparisonId },
+    } : {}),
     ...(encryptedReasoning && options.includeEncryptedThinking !== false ? { include: ['reasoning.encrypted_content'] } : {}),
     ...(instructions ? { instructions } : {}),
-    temperature: allowsSampling(routedModel, reasoningEffort) ? sampling.temperature : undefined,
-    // OpenAI recommends changing temperature or top_p, but not both.
-    top_p: allowsSampling(routedModel, reasoningEffort) ? sampling.top_p : undefined,
+    temperature: sampling.temperature,
+    top_p: sampling.top_p,
     ...(tools?.length ? {
       tools,
       tool_choice: options.toolMode === vscode.LanguageModelChatToolMode.Required ? 'required' : 'auto',
@@ -219,6 +204,8 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
   let terminal: string | undefined;
   let incompleteReason: string | undefined;
   let outputItems: readonly ResponsesOutputItem[] | undefined;
+  let clientRequestId: string | undefined;
+  let baseline: ReturnType<ResponsesCacheBaselines['prepare']>;
 
   await runResponseLifecycle(context, 'Responses', input.length, request.tools?.length ?? 0, async (output, diagnostics) => {
     await client.streamResponses(request, {
@@ -232,9 +219,14 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
         output.thinking(text);
       },
       onResponsesOutputItems: (items) => { outputItems = cloneReplayState(items); },
+      onResponsesMetadata: config.debug ? metadata => {
+        debug(config, `Responses cache diagnostics: clientRequestId=${clientRequestId} ${formatResponsesMetadata(request, metadata)}`);
+        if (compare) baseline = cacheBaselines.prepare(context.protocolIdentity, metadata.id);
+      } : undefined,
       onResponsesSseTrace: config.debug ? diagnostics.onResponsesSseTrace : undefined,
       onRequest: (protocol, metadata) => {
         diagnostics.onRequest(protocol, metadata);
+        clientRequestId = metadata.clientRequestId;
         if (config.debug) {
           cacheDiagnostics ??= new ResponsesCacheDiagnostics();
           const summary = cacheDiagnostics.summarize(request);
@@ -273,15 +265,12 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
       id: item.call_id ?? '', type: 'function', function: { name: item.name, arguments: item.arguments },
     }] : []);
     const parts = prepareProtocolTools(calls);
-    if (replayAvailable && options.includeEncryptedThinking !== false) reportProtocolReplay(output, { ...replay, displayText: replyText });
+    if (replayAvailable && options.includeEncryptedThinking !== false) {
+      reportProtocolReplay(output, { ...replay, displayText: replyText, ...(baseline ? { cacheBaseline: baseline.reference } : {}) });
+    }
     for (const part of parts) { if (token.isCancellationRequested) throw new vscode.CancellationError(); output.report(part); }
   });
-}
-
-function allowsSampling(model: RoutedModel, effort: ReasoningEffort | undefined): boolean {
-  if (model.openai?.sampling === false) return false;
-  if (model.openai?.samplingEfforts) return effort !== undefined && model.openai.samplingEfforts.includes(effort);
-  return model.openai?.sampling === true || model.thinking === false;
+  if (!token.isCancellationRequested) baseline?.commit();
 }
 
 function getOpenAIPromptCacheKey(config: ExtensionConfig): string {
@@ -337,23 +326,6 @@ function countResponsesImages(request: ResponsesRequest): number {
     count + ('content' in item && Array.isArray(item.content)
       ? item.content.filter((part) => part.type === 'input_image').length
       : 0), 0);
-}
-
-function supportsPromptCacheKey(model: RoutedModel, config: ExtensionConfig): boolean {
-  if (model.openai?.promptCacheKey === false) return false;
-  return model.openai?.promptCacheKey === true || Boolean(config.openaiPromptCacheKey);
-}
-
-function createTokenLimit(model: RoutedModel, value: number): Pick<ChatRequest, 'max_tokens' | 'max_completion_tokens'> {
-  switch (model.openai?.tokenLimitField ?? 'max_tokens') {
-    case 'max_completion_tokens': return { max_completion_tokens: value };
-    case 'omit': return {};
-    default: return { max_tokens: value };
-  }
-}
-
-function createResponsesTokenLimit(model: RoutedModel, value: number): Pick<ResponsesRequest, 'max_output_tokens'> {
-  return model.openai?.tokenLimitField === 'omit' ? {} : { max_output_tokens: value };
 }
 
 function createResponsesReasoning(

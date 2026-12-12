@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { WeaveNetChatProvider } from '../copilot/provider';
+import { cacheStats } from '../copilot/cacheStats';
 import { uniqueVisionModels } from '../copilot/visionProxy';
 import type { ConnectionTestFailure } from '../copilot/connection';
 import { ConnectionTestError, connectionErrorMessage, safeHost } from '../copilot/connection';
@@ -29,6 +30,7 @@ export function registerConnectionCommands(
     vscode.commands.registerCommand('weavenet-copilot.clearAllConnections', () => clearAllConnections(provider)),
     vscode.commands.registerCommand('weavenet-copilot.testConnection', () => testConnection(provider)),
     vscode.commands.registerCommand('weavenet-copilot.compareInputTokens', () => compareInputTokens(provider)),
+    vscode.commands.registerCommand('weavenet-copilot.showCacheStats', showCacheStats),
     vscode.commands.registerCommand('weavenet-copilot.manageConnections', () => manageConnections(provider)),
     vscode.commands.registerCommand('weavenet-copilot.refreshModels', () => provider.refreshModels('invalidate', true)),
     vscode.commands.registerCommand('weavenet-copilot.refreshModelMetadata', () => refreshModelMetadata()),
@@ -49,6 +51,7 @@ async function manageConnections(provider: WeaveNetChatProvider): Promise<void> 
     { label: t('$(copy) Copy Connection'), command: 'copy' },
     { label: t('$(beaker) Test Connection'), command: 'test' },
     { label: t('$(symbol-number) Compare Input Token Counts'), command: 'tokens' },
+    { label: t('$(graph) Show Cache Usage'), command: 'cacheStats' },
     { label: t('$(trash) Delete Connection'), command: 'delete' },
     { label: t('$(clear-all) Clear All Relay Connections'), command: 'clearAll' },
     { label: t('$(cloud-download) Refresh Model Metadata'), command: 'metadata' },
@@ -69,11 +72,27 @@ async function manageConnections(provider: WeaveNetChatProvider): Promise<void> 
     case 'copy': await copyConnection(provider); break;
     case 'test': await testConnection(provider); break;
     case 'tokens': await compareInputTokens(provider); break;
+    case 'cacheStats': await showCacheStats(); break;
     case 'delete': await deleteConnection(provider); break;
     case 'clearAll': await clearAllConnections(provider); break;
     case 'metadata': await refreshModelMetadata(); break;
     case 'vision': await pickVisionProxyModel(provider); break;
   }
+}
+
+async function showCacheStats(): Promise<void> {
+  const items = cacheStats.items();
+  if (!items.length) {
+    void vscode.window.showInformationMessage(t('No WeaveNet requests have completed successfully in this extension host.'));
+    return;
+  }
+  const selection = await vscode.window.showQuickPick(items, {
+    title: t('WeaveNet cache usage in this extension host'),
+    placeHolder: t('Select a model to see token counts and missing data'),
+    matchOnDescription: true,
+  });
+  if (selection) void vscode.window.showInformationMessage(`${selection.label} · ${selection.description}`,
+    { modal: true, detail: selection.summary });
 }
 
 export async function addConnection(provider: WeaveNetChatProvider): Promise<void> {
