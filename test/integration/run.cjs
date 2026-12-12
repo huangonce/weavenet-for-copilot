@@ -42,6 +42,7 @@ async function main() {
       // extension here would silently hide missing or stale packaged files.
       extensionDevelopmentPath: vsix ? fixture : [extensionDevelopmentPath, fixture],
       extensionTestsPath,
+      extensionTestsEnv: { WEAVENET_TEST_INSTALL_DIR: vsix ? extensions : '' },
       launchArgs,
       version,
       vscodeExecutablePath,

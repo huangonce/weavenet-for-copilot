@@ -240,7 +240,7 @@ function context(apiType: ApiType) {
       tools: [{ name: 'search', description: 'Search documents', inputSchema: { type: 'object' } }] }),
     progress: { report(part: vscode.LanguageModelResponsePart) { parts.push(part); } },
     token: source.token, apiKey: 'test-key', protocolIdentity: 'a'.repeat(64), debug: vi.fn<DebugLogger>(), parts, source,
-    cacheRouteId: cacheRouteId(config, routedModel.pickerId, apiType, 'test-key', Buffer.alloc(32)),
+    cacheRouteId: cacheRouteId(config, routedModel.upstreamId, apiType, 'test-key', Buffer.alloc(32)),
   };
 }
 

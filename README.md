@@ -283,11 +283,11 @@ npm run test:integration
 npm run package:list
 ```
 
-合并到 main 只运行 CI，CI 会在声明的最低宿主 VS Code 1.116.0 与最新稳定版上分别运行扩展宿主冒烟测试。发布前同步更新扩展与锁文件版本、CHANGELOG，等待检查通过后推送带说明的语义版本标签；Marketplace 发布流水线会校验标签、`package.json` 与 CHANGELOG 版本一致后运行检查并打包，重复版本会明确失败而不是静默跳过。
+推送到 main 后，CI 会在最低支持版 VS Code 1.116.0、与 Agent Host 契约对应的 1.149.0 及最新稳定版上分别运行扩展宿主测试。发布前同步更新扩展版本、锁文件和 CHANGELOG，等待检查通过后推送带说明的语义版本标签。Marketplace 发布流水线会校验标签、`package.json` 和 CHANGELOG 版本一致后运行检查并打包，重复版本会明确失败。
 
-`npm run check` 执行 lint、源码和测试类型检查、带覆盖率的测试。CI 质量任务通过后只编译、打包一次，两个宿主任务下载并安装同一 VSIX，不再分别编译源码。发布同样检查、打包、安装测试并发布同一个文件。手动发布已经验证的包使用 `npm run publish:marketplace -- <文件路径.vsix>`，不会再次从源码构建。
+`npm run check` 执行 lint、源码和测试类型检查、带覆盖率的测试。CI 质量任务通过后只编译、打包一次，三个宿主任务下载并安装同一 VSIX，核对加载目录、扩展版本和指定的宿主版本。发布流水线会重新构建并对将要发布的文件执行安装测试。手动发布已经验证的包使用 `npm run publish:marketplace -- <文件路径.vsix>`。
 
-`npm run test:integration` 同时加载独立测试扩展，通过已注册模型的 `selectChatModels` / `sendRequest` / `countTokens` 验证宿主 RPC，覆盖三协议文本、工具 Schema、思考工作量和协议状态跨轮回放，并检查缓存控制、手动 Token 对比、取消及错误不会重发生成请求。测试只连接本地模拟 Relay，期间关闭在线元数据并在结束时恢复设置；使用隔离的宿主用户目录与扩展安装目录。可通过 `VSCODE_VERSION` 选择版本，或通过 `VSCODE_EXECUTABLE_PATH` 使用已经准备好的测试宿主而跳过下载。对已打包产物执行 `VSCODE_TEST_VSIX=/绝对路径/extension.vsix node test/integration/run.cjs`，可跳过源码编译并测试真实安装文件。2026-10-19 的已安装 VSIX 回归已通过 Linux VS Code 1.116.0 和 1.142.0；真实上游服务和 Windows/macOS 界面不在该自动化测试范围内。
+`npm run test:integration` 同时加载独立测试扩展，通过已注册模型的 `selectChatModels` / `sendRequest` / `countTokens` 验证宿主 RPC，覆盖三协议文本、工具 Schema、思考工作量、协议状态跨轮回放和 1.0.0 签名历史升级。测试还检查缓存面板复用、逐协议用量、手动 Token 对比及取消和错误后是否重复发送生成请求。测试使用隔离的宿主用户目录与扩展安装目录，连接本地模拟 Relay，期间关闭在线元数据并在结束时恢复设置。可通过 `VSCODE_VERSION` 选择版本，或通过 `VSCODE_EXECUTABLE_PATH` 使用已准备好的宿主。对已打包产物执行 `VSCODE_TEST_VSIX=/绝对路径/extension.vsix node test/integration/run.cjs` 可直接测试安装文件。
 
 `npm run test:agent-host` 加载微软 VS Code 1.149.0 固定提交 `fd90a6deb021003d28f232fd2199a70348aa3d28` 的 BYOK handler、Responses 转换和模型枚举依赖。仓库的 `test/integration/fixtures/vscode-agent-host` 保存五份测试源码和 MIT 许可证。每次加载前校验 SHA-256，契约测试可离线运行。VSIX 排除整个测试目录。
 

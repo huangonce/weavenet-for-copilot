@@ -67,7 +67,7 @@ function requestContext(apiType: 'messages' | 'chat-completions') {
     progress: { report: vi.fn() } as unknown as vscode.Progress<vscode.LanguageModelResponsePart>,
     token: new vscode.CancellationTokenSource().token,
     apiKey: 'test-key',
-    cacheRouteId: cacheRouteId(config, routedModel.pickerId, apiType, 'test-key', Buffer.alloc(32)),
+    cacheRouteId: cacheRouteId(config, routedModel.upstreamId, apiType, 'test-key', Buffer.alloc(32)),
     protocolIdentity: IDENTITY,
     debug: () => undefined,
   };

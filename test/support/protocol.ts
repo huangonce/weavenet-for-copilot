@@ -23,7 +23,7 @@ export function createProtocolContext(
     progress: { report(part: vscode.LanguageModelResponsePart) { parts.push(part); } }, parts,
     token: { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as vscode.CancellationToken,
     apiKey: 'synthetic', protocolIdentity: 'a'.repeat(64), debug: vi.fn(),
-    cacheRouteId: cacheRouteId(config, routedModel.pickerId, apiType, 'synthetic', Buffer.alloc(32)),
+    cacheRouteId: cacheRouteId(config, routedModel.upstreamId, apiType, 'synthetic', Buffer.alloc(32)),
   };
 }
 

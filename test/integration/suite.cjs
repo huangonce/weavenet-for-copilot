@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash, createHmac } = require('node:crypto');
 const vscode = require('vscode');
 const http = require('node:http');
 const path = require('node:path');
@@ -31,6 +32,15 @@ async function run() {
 async function runChecks() {
   const extension = vscode.extensions.getExtension(extensionId);
   assert.ok(extension, `Extension ${extensionId} was not discovered.`);
+  const expectedHost = process.env.VSCODE_VERSION?.trim();
+  if (expectedHost && /^\d+\.\d+\.\d+$/u.test(expectedHost)) {
+    assert.equal(vscode.version, expectedHost, 'The requested VS Code host must run this test.');
+  }
+  if (process.env.VSCODE_TEST_VSIX?.trim()) {
+    assert.equal(extension.packageJSON.version, require('../../package.json').version, 'Unexpected installed VSIX version.');
+    assert.equal(path.relative(process.env.WEAVENET_TEST_INSTALL_DIR, path.dirname(extension.extensionPath)), '',
+      'The extension must load from the isolated VSIX installation directory.');
+  }
 
   await extension.activate();
   assert.equal(extension.isActive, true, 'Extension did not activate.');
@@ -287,7 +297,7 @@ function handleMockRelay(request, response, recorded, control) {
  * asserted on the parts the provider hands back to the host.
  */
 async function checkLiveRequestPaths(extension) {
-  const { RELAY_API_KEY_SECRET } = require(path.join(extension.extensionPath, 'out', 'constants.js'));
+  const { RELAY_API_KEY_SECRET, CATALOG_ARTIFACT_PEPPER_SECRET } = require(path.join(extension.extensionPath, 'out', 'constants.js'));
   const { WeaveNetChatProvider } = require(path.join(extension.extensionPath, 'out', 'copilot', 'provider.js'));
   const configuration = vscode.workspace.getConfiguration('weavenet-copilot');
   const previousProfiles = configuration.inspect('profiles')?.globalValue ?? [];
@@ -446,6 +456,17 @@ async function checkLiveRequestPaths(extension) {
     assert.match(String(prefixFailure.message), /Start a new conversation/);
     assert.equal(requestTo('/v1/messages').length, 2, 'An invalid signature must never be sent to the relay.');
 
+    const legacy = legacyClaudeTurn(profiles[1], secrets.get(CATALOG_ARTIFACT_PEPPER_SECRET), replay);
+    const resume = prompt => collect(modelFor('mock-claude'), [
+      vscode.LanguageModelChatMessage.User(prompt), legacy, vscode.LanguageModelChatMessage.User('after upgrading'),
+    ], { tools: [tool] });
+    const resumed = await resume('hello');
+    assert.deepEqual(requestTo('/v1/messages').at(-1).body.messages.at(-2).content, replayedBlocks);
+    assert.equal(resumed.find(part => part.metadata?.weavenetProtocolReplay)?.metadata.weavenetProtocolReplay.identity,
+      replay.identity, 'Resumed turns must emit the current replay identity.');
+    await assert.rejects(resume('edited before upgrading'), /Start a new conversation/);
+    assert.equal(requestTo('/v1/messages').length, 3, 'Legacy history must still pass signed-prefix checks before dispatch.');
+
     const responsesParts = await collect(modelFor('mock-responses'), [vscode.LanguageModelChatMessage.User('hello')], { tools: [tool, composedTool] });
     assert.deepEqual(textParts(responsesParts), ['mock answer'], 'Responses text was not streamed to the host.');
     const responseTools = responsesParts.filter(part => part instanceof vscode.LanguageModelToolCallPart);
@@ -469,6 +490,14 @@ async function checkLiveRequestPaths(extension) {
       claudeRequest.body.tools[0].input_schema, responsesRequest.body.tools[0].parameters]) {
       assert.deepEqual(schema, tool.inputSchema, 'All protocols must preserve business keys and enum data in tool schemas.');
     }
+    const samples = cacheStats.rows(5);
+    assert.deepEqual(Object.fromEntries(samples.map(row => [
+      row.protocol, [row.requests, row.input, row.read, row.uncached, row.reportedWrites ? row.written : undefined],
+    ])), {
+      OpenAI: [1, 120, 60, 60, undefined],
+      Claude: [3, 51, 30, 15, 6],
+      Responses: [1, 5, 4, 1, undefined],
+    }, 'The dashboard must account for cache writes according to the wire protocol.');
 
     assert.equal(requestTo('/v1/responses/input_tokens').length, 0, 'Generation must not trigger remote token counting.');
     const diagnosticModels = await provider.getTokenCountingModels(source.token);
@@ -563,6 +592,22 @@ async function checkLiveRequestPaths(extension) {
     await new Promise(resolve => server.close(resolve));
     await configuration.update('profiles', previousProfiles, vscode.ConfigurationTarget.Global);
   }
+}
+
+// Recreate this fixture's v1.0.0 serialization independently of the installed identity helpers.
+function legacyClaudeTurn(profile, pepper, replay) {
+  const catalog = JSON.stringify({
+    apiType: profile.apiType, baseUrl: profile.baseUrl, excludeModels: [], includeModels: profile.includeModels,
+    modelMetadataEnabled: false, models: [], profileId: profile.id, requestHeaders: [],
+  });
+  const artifactIdentity = createHmac('sha256', pepper).update('credential\0live-key\0catalog\0').update(catalog).digest('hex');
+  const identity = createHash('sha256').update(JSON.stringify({ artifactIdentity, model: 'mock-claude', apiType: 'messages' })).digest('hex');
+  assert.notEqual(identity, replay.identity);
+  const saved = JSON.parse(JSON.stringify({ ...replay, identity }));
+  return vscode.LanguageModelChatMessage.Assistant([
+    new vscode.LanguageModelTextPart(saved.displayText),
+    new vscode.LanguageModelThinkingPart('', undefined, { weavenetProtocolReplay: saved }),
+  ]);
 }
 
 async function checkCacheDashboard(extension) {

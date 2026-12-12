@@ -14,6 +14,8 @@ import {
   toClaudeThinking,
 } from '../../src/copilot/helpers';
 import { WeaveNetChatProvider } from '../../src/copilot/provider';
+import { cacheStats } from '../../src/copilot/cacheStats';
+import { namespacedPickerId } from '../../src/copilot/modelBindingRegistry';
 import { catalogArtifactRevision } from '../../src/copilot/catalogIdentity';
 import { getConfig } from '../../src/config/config';
 import * as configModule from '../../src/config/config';
@@ -105,6 +107,38 @@ function keyFor(profileId: string): string {
 }
 
 describe('tool history across catalog changes', () => {
+  it('keeps usage with its upstream model when adding a second protocol changes picker suffixes', async () => {
+    const profile: ConnectionProfile = { ...WORK_PROFILE, apiType: 'responses', models: [{ id: 'm' }, { id: 'm::responses' }] };
+    const { provider, setProfiles } = providerFixture({ profiles: [profile], keys: { [WORK_ID]: 'fixture' },
+      configValues: { modelMetadataEnabled: false } });
+    const stats = vi.spyOn(cacheStats, 'record');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+      Response.json(String(input).endsWith('/models') ? { data: [] } : {
+        status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      }));
+    const source = new vscode.CancellationTokenSource();
+    const send = async (suffix: string) => {
+      const models = await provider.provideLanguageModelChatInformation({ silent: false }, source.token);
+      const model = models.find(entry => entry.id === namespacedPickerId(WORK_ID, suffix));
+      expect.assert(model, `Missing picker entry for ${suffix}`);
+      await provider.provideLanguageModelChatResponse(model, [vscode.LanguageModelChatMessage.User('test')],
+        { toolMode: vscode.LanguageModelChatToolMode.Auto }, { report() {} }, source.token);
+    };
+    try {
+      await send('m');
+      await send('m::responses');
+      setProfiles([{ ...profile, models: [{ id: 'm' }, { id: 'm', apiType: 'chat-completions' }] }]);
+      await provider.refreshModels('invalidate');
+      await send('m::responses');
+      const [original, literal, renamed] = stats.mock.calls.map(([id]) => id);
+      expect(original).toBeDefined();
+      expect(renamed).toBe(original);
+      expect(renamed).not.toBe(literal);
+    } finally {
+      source.dispose();
+    }
+  });
+
   it.each(['diagnostics', 'ttl', 'label', 'another model'] as const)('continues a Responses turn after changing %s', async change => {
     const entry = { id: 'model', toolCalling: true };
     const profile: ConnectionProfile = { ...WORK_PROFILE, apiType: 'responses', models: [entry] };

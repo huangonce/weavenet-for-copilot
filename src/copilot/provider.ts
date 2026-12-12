@@ -388,7 +388,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
         token,
         apiKey,
         protocolIdentity,
-        cacheRouteId: cacheRouteId(config, model.id, routedModel.apiType, apiKey, statisticsSalt),
+        cacheRouteId: cacheRouteId(config, routedModel.upstreamId, routedModel.apiType, apiKey, statisticsSalt),
         debug: this.debug.bind(this),
       };
       this.assertModelConnectionCurrent(binding, credential, token);

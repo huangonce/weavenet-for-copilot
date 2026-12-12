@@ -29,10 +29,10 @@ export function connectionRoutingIdentity(config: ConnectionRoute, credential: s
 
 /** The process-local salt prevents correlating statistics across host restarts. */
 export function cacheRouteId(
-  config: ConnectionRoute, pickerId: string, apiType: ApiType, apiKey: string, sessionSalt: Buffer,
+  config: ConnectionRoute, upstreamId: string, apiType: ApiType, apiKey: string, sessionSalt: Buffer,
 ): CacheRouteId {
   return createHmac('sha256', sessionSalt).update('cache-route\0')
-    .update(JSON.stringify([canonicalConnection(config), apiKey, pickerId, apiType])).digest('hex') as CacheRouteId;
+    .update(JSON.stringify([canonicalConnection(config), apiKey, upstreamId, apiType])).digest('hex') as CacheRouteId;
 }
 
 /**
