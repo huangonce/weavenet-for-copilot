@@ -1,12 +1,35 @@
 import * as vscode from 'vscode';
 import { t } from '../l10n';
-import type { CanonicalChatMessage } from './canonicalRequest';
-import { canonicalToolInput } from './canonicalRequest';
+import type { CanonicalChatMessage, CanonicalChatRequestSnapshot } from './canonicalRequest';
+import { canonicalToolInput, createCanonicalSnapshot } from './canonicalRequest';
 import type { ApiType } from '../config/config';
 import type { ProtocolReplayState } from '../relay/replayState';
 import { parseToolArguments } from './helpers';
 import { replayDisplayText } from '../relay/replayState';
 import { stableJsonValue } from '../json';
+
+/** Rebind only a legacy identity verified for the exact original catalog and credentials. */
+export function upgradeReplayIdentity(snapshot: CanonicalChatRequestSnapshot, legacy: string, current: string): CanonicalChatRequestSnapshot {
+  let changed = false;
+  const messages = snapshot.messages.map(message => {
+    if (message.role !== 'assistant') return message;
+    let edited = false;
+    const content = message.content.map(part => {
+      if (part.kind !== 'thinking') return part;
+      const protocol = part.protocolReplay?.identity === legacy;
+      const vision = part.visionReplay?.identity === legacy;
+      if (!protocol && !vision) return part;
+      changed = edited = true;
+      return Object.freeze({
+        ...part,
+        ...(protocol ? { protocolReplay: Object.freeze({ ...part.protocolReplay, identity: current }) } : {}),
+        ...(vision ? { visionReplay: Object.freeze({ ...part.visionReplay, identity: current }) } : {}),
+      });
+    });
+    return edited ? Object.freeze({ ...message, content: Object.freeze(content) }) : message;
+  });
+  return changed ? createCanonicalSnapshot(messages) : snapshot;
+}
 
 /** Match the visible history as well as identity; never resurrect deleted/edited tool calls. */
 export function matchingReplayStates(message: CanonicalChatMessage, apiType: ApiType, identity?: string): readonly ProtocolReplayState[] {

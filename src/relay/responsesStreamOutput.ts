@@ -1,6 +1,6 @@
 import { createRelayStreamError } from './errors';
 import { ResponsesReplayCollector } from './responsesReplay';
-import type { ResponsesMessageOutputContentPart, ResponsesOutputItem, ResponsesStreamEvent, StreamCallbacks } from './types';
+import type { ResponsesMessageOutputContentPart, ResponsesOutputItem, ResponsesStreamEvent, StreamCallbacks, ToolCall } from './types';
 
 type TextKind = 'output_text' | 'refusal' | 'summary_text' | 'reasoning_text';
 
@@ -46,8 +46,28 @@ export class ResponsesStreamOutput {
     }
   }
 
-  finish(output?: readonly ResponsesOutputItem[]): ResponsesOutputItem[] {
-    return this.replay.finish(output, (item, index) => this.publishItem(item, index));
+  finish(output?: readonly ResponsesOutputItem[], completedCalls?: ReadonlyMap<number, ToolCall>): ResponsesOutputItem[] {
+    const seen = new Set<string>();
+    const items = this.replay.finish(output, (item, index) => {
+      if (completedCalls && item.type === 'function_call') {
+        const call = completedCalls.get(index);
+        if (!call || seen.has(call.id) || (item.call_id && item.call_id !== call.id)
+          || (item.name && item.name !== call.function.name)) {
+          throw createRelayStreamError('Responses', 'inconsistent function call in replay');
+        }
+        // A relay can repeat an empty item.added placeholder, even after
+        // arguments.done. Publish and replay the same finalized argument bytes.
+        item.arguments = call.function.arguments;
+        item.name = call.function.name;
+        if (item.status === 'in_progress') item.status = 'completed';
+        seen.add(call.id);
+      }
+      this.publishItem(item, index);
+    });
+    if (completedCalls && seen.size !== completedCalls.size) {
+      throw createRelayStreamError('Responses', 'missing function call in replay');
+    }
+    return items;
   }
 
   private publishItem(item: ResponsesOutputItem, index: number): void {

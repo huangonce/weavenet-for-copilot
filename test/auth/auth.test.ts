@@ -40,6 +40,22 @@ function legacyProfileKey(name: string): string {
 }
 
 describe('Relay API key storage', () => {
+  it.each([true, false])('rejects stale plaintext after a key clear and a restart, previously bound=%s', async bound => {
+    const secrets = new InMemorySecrets();
+    const auth = new AuthManager(secrets as never);
+    if (bound) await auth.storeApiKey(work, 'old');
+    await auth.clearProfileApiKey(work);
+    await secrets.store(profileSecretKey(work.id), 'delayed-plaintext-write');
+    const reopened = new AuthManager(secrets as never);
+    const moved = { ...work, baseUrl: personal.baseUrl };
+    await reopened.migrateProfileApiKeys([moved]);
+    expect(await reopened.getApiKey(moved)).toBeUndefined();
+    await reopened.storeApiKey(moved, 'new');
+    expect(await reopened.getApiKey(moved)).toBe('new');
+    await reopened.clearProfileApiKey(moved, 'deleteConnection');
+    expect(secrets.values.size).toBe(0);
+  });
+
   it('binds keys to the normalized endpoint, including its path, across restarts', async () => {
     const secrets = new InMemorySecrets();
     const other = { ...work, baseUrl: personal.baseUrl };

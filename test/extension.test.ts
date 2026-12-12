@@ -238,7 +238,7 @@ describe('connection mutation queue', () => {
 
     expect(config.profiles).toEqual([]);
     const failedProfile = provider.storeRelayKey.mock.calls[0][0];
-    expect(provider.clearRelayKeyForProfile).toHaveBeenCalledWith(failedProfile);
+    expect(provider.clearRelayKeyForProfile).toHaveBeenCalledWith(failedProfile, 'deleteConnection');
     expect(showError).toHaveBeenCalledWith(expect.stringContaining('secret failure'));
   });
 
@@ -370,7 +370,7 @@ describe('connection mutation queue', () => {
     await deleteConnection(provider);
 
     expect(config.profiles).toEqual([PERSONAL_PROFILE]);
-    expect(provider.clearRelayKeyForProfile).toHaveBeenCalledWith(WORK_PROFILE);
+    expect(provider.clearRelayKeyForProfile).toHaveBeenCalledWith(WORK_PROFILE, 'deleteConnection');
     expect(provider.clearConnectionDiagnostics).toHaveBeenCalledWith(WORK_PROFILE);
     expect(provider.refreshModels).toHaveBeenCalledOnce();
   });

@@ -104,6 +104,41 @@ function keyFor(profileId: string): string {
   return `${RELAY_API_KEY_SECRET}.profileId.${profileId}`;
 }
 
+describe('tool history across catalog changes', () => {
+  it.each(['diagnostics', 'ttl', 'label', 'another model'] as const)('continues a Responses turn after changing %s', async change => {
+    const entry = { id: 'model', toolCalling: true };
+    const profile: ConnectionProfile = { ...WORK_PROFILE, apiType: 'responses', models: [entry] };
+    const { provider, setProfiles } = providerFixture({ profiles: [profile], keys: { [WORK_ID]: 'fixture' },
+      configValues: { debug: true, modelMetadataEnabled: false } });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+      Response.json(String(input).endsWith('/models') ? { data: [] } : {
+        status: 'completed', output: [{ id: 'fc1', type: 'function_call', name: 'ping', arguments: '{}', call_id: 'tool1' }],
+      }));
+    const source = new vscode.CancellationTokenSource();
+    const [first] = await provider.provideLanguageModelChatInformation({ silent: false }, source.token);
+    const options = { toolMode: vscode.LanguageModelChatToolMode.Auto, tools: [{ name: 'ping', description: 'fixture' }] };
+    const user = vscode.LanguageModelChatMessage.User('test');
+    const parts: vscode.LanguageModelResponsePart[] = [];
+    await provider.provideLanguageModelChatResponse(first, [user], options, { report: part => parts.push(part) }, source.token);
+    const updates: Record<typeof change, ConnectionProfile['models']> = {
+      diagnostics: [{ ...entry, openai: { promptCacheDiagnostics: true } }],
+      ttl: [{ ...entry, openai: { promptCacheTTL: '30m' } }],
+      label: [{ ...entry, name: 'New label' }],
+      'another model': [entry, { id: 'extra' }],
+    };
+    setProfiles([{ ...profile, models: updates[change] }]);
+    await provider.refreshModels('invalidate');
+    const models = await provider.provideLanguageModelChatInformation({ silent: false }, source.token);
+    const current = models.find(model => model.id === first.id)!;
+    await provider.provideLanguageModelChatResponse(current, [user,
+      vscode.LanguageModelChatMessage.Assistant(parts as never),
+      vscode.LanguageModelChatMessage.User([new vscode.LanguageModelToolResultPart('tool1', [new vscode.LanguageModelTextPart('result')])]),
+    ], options, { report() {} }, source.token);
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/responses'))).toHaveLength(2);
+    source.dispose();
+  });
+});
+
 function relayModelRequestCount(fetchMock: MockInstance<typeof fetch>): number {
   return fetchMock.mock.calls
     .filter(([input]) => String(input).includes('.example.test') && String(input).includes('/models'))

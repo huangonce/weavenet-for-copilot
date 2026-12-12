@@ -4,6 +4,7 @@ import type { ConnectionProfile, ExtensionConfig } from '../config/config';
 import { canonicalRelayHeaders } from '../relay/headers';
 import { normalizeRelayBaseUrl } from '../relay/url';
 import { stableJsonValue } from '../json';
+import type { RoutedModel } from '../relay/types';
 
 /**
  * Process-local equality token for catalog-affecting connection settings.
@@ -38,6 +39,18 @@ export function hashCatalogIdentity(config: ExtensionConfig): string {
   return createHash('sha256')
     .update(canonicalCatalogIdentity(config))
     .digest('hex');
+}
+
+/** Picker labels, discovery filters and cache diagnostics do not change wire history. */
+export function replayIdentity(config: ExtensionConfig, model: RoutedModel, apiKey: string, pepper: string): string {
+  const format = model.apiType === 'messages'
+    ? [config.anthropicVersion, model.claude?.thinkingMode]
+    : [model.openai?.replayReasoningContent === true, model.openai?.imageCompatibility === 'legacy-relay',
+      model.apiType === 'responses' && model.openai?.encryptedReasoning === true,
+      model.apiType === 'responses' && model.openai?.assistantPhase !== false];
+  const route = [config.profileId, normalizeRelayBaseUrl(config.baseUrl), canonicalRelayHeaders(config.requestHeaders),
+    model.upstreamId, model.apiType, format];
+  return createHmac('sha256', pepper).update('replay-v2\0').update(JSON.stringify([apiKey, route])).digest('hex');
 }
 
 function canonicalCatalogIdentity(config: ExtensionConfig): string {

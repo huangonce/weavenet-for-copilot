@@ -2,11 +2,22 @@ import { describe, expect, it } from 'vitest';
 import * as vscode from 'vscode';
 import { LanguageModelThinkingPart } from '../support/vscode.mock';
 import { snapshotChatRequest } from '../../src/copilot/canonicalRequest';
-import { matchingReplayStates } from '../../src/copilot/replayConversion';
+import { matchingReplayStates, upgradeReplayIdentity } from '../../src/copilot/replayConversion';
 import { PROTOCOL_REPLAY_METADATA_KEY } from '../../src/relay/replayState';
 import type { ProtocolReplayState } from '../../src/relay/replayState';
 
 describe('protocol tool history equality', () => {
+  it('upgrades only matching legacy carriers and preserves the original snapshot', () => {
+    const identity = 'a'.repeat(64);
+    const current = 'b'.repeat(64);
+    const replay = { version: 1, identity, apiType: 'responses', displayText: '', responses: [] };
+    const original = snapshotChatRequest([{ role: vscode.LanguageModelChatMessageRole.Assistant, name: undefined,
+      content: [new LanguageModelThinkingPart('', undefined, { [PROTOCOL_REPLAY_METADATA_KEY]: replay })] }]);
+    expect(upgradeReplayIdentity(original, 'c'.repeat(64), current)).toBe(original);
+    const result = upgradeReplayIdentity(original, identity, current);
+    expect(matchingReplayStates(result.messages[0], 'responses', current)).toHaveLength(1);
+    expect(matchingReplayStates(original.messages[0], 'responses', identity)).toHaveLength(1);
+  });
   it('accepts reordered object keys but rejects reordered argument arrays', () => {
     const identity = 'a'.repeat(64);
     const replay: ProtocolReplayState = {

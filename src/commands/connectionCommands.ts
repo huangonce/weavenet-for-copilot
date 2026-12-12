@@ -124,7 +124,7 @@ export async function addConnection(provider: WeaveNetChatProvider): Promise<voi
       await provider.storeRelayKey(profile, apiKey);
     } catch (error) {
       if (configurationSaved) await restoreProfiles(stored, updated);
-      await provider.clearRelayKeyForProfile(profile).catch(() => undefined);
+      await provider.clearRelayKeyForProfile(profile, 'deleteConnection').catch(() => undefined);
       void vscode.window.showErrorMessage(t('WeaveNet could not create “{0}”: {1}', profile.name, errorMessage(error)));
       return false;
     }
@@ -282,7 +282,7 @@ export async function deleteConnection(provider: WeaveNetChatProvider): Promise<
     try {
       await saveProfiles(remaining);
       configurationSaved = true;
-      await provider.clearRelayKeyForProfile(current);
+      await provider.clearRelayKeyForProfile(current, 'deleteConnection');
       return true;
     } catch (error) {
       if (configurationSaved) await restoreProfiles(stored, remaining);

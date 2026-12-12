@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
-import { catalogArtifactRevision } from './catalogIdentity';
+import { catalogArtifactRevision, replayIdentity } from './catalogIdentity';
+import { upgradeReplayIdentity } from './replayConversion';
 import { AuthManager } from '../auth/auth';
 import { RelayClient } from '../relay/client';
 import { canonicalRelayHeaders } from '../relay/headers';
@@ -136,8 +137,8 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     await this.auth.storeApiKey(profile, apiKey);
   }
 
-  async clearRelayKeyForProfile(profile: ConnectionProfile): Promise<void> {
-    await this.auth.clearProfileApiKey(profile);
+  async clearRelayKeyForProfile(profile: ConnectionProfile, mode: 'clearKey' | 'deleteConnection' = 'clearKey'): Promise<void> {
+    await this.auth.clearProfileApiKey(profile, mode);
   }
 
   async clearAllRelayKeys(profiles: readonly ConnectionProfile[], includeGlobalLegacyKeys = true): Promise<void> {
@@ -291,7 +292,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     progress: vscode.Progress<vscode.LanguageModelResponsePart>,
     token: vscode.CancellationToken,
   ): Promise<void> {
-    const messageSnapshot = snapshotChatRequest(messages);
+    const originalSnapshot = snapshotChatRequest(messages);
     const optionsSnapshot = snapshotChatResponseOptions(options);
     const binding = this.bindingRegistry.get(model.id);
     if (!binding) {
@@ -311,9 +312,12 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     if (!apiKey) {
       throw vscode.LanguageModelError.NoPermissions(t('The API key for “{0}” is not configured.', currentProfile.name));
     }
-    const artifactIdentity = catalogArtifactRevision(config, apiKey, await this.auth.getCatalogArtifactPepper());
-    const protocolIdentity = createHash('sha256').update(JSON.stringify({ artifactIdentity,
+    const pepper = await this.auth.getCatalogArtifactPepper();
+    const artifactIdentity = catalogArtifactRevision(config, apiKey, pepper);
+    const legacyIdentity = createHash('sha256').update(JSON.stringify({ artifactIdentity,
       model: routedModel.upstreamId, apiType: routedModel.apiType })).digest('hex');
+    const protocolIdentity = replayIdentity(config, routedModel, apiKey, pepper);
+    const messageSnapshot = upgradeReplayIdentity(originalSnapshot, legacyIdentity, protocolIdentity);
     this.assertModelConnectionCurrent(binding, credential, token);
     this.assertVisionConfigurationCurrent(visionCacheGeneration, messageSnapshot.hasImages);
     const nativeImageInput = supportsImageInputForRoutedModel(routedModel, config);

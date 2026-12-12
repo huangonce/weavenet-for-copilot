@@ -196,4 +196,47 @@ describe('profile pool migration', () => {
     expect(fixture.settings.get('profiles')).toEqual(previousProfiles);
     expect(fixture.settings.get('activeProfile')).toBe('Work');
   });
+
+  it('never rolls back a rejected first write or overwrites a concurrent replacement', async () => {
+    const work = { name: 'Work', baseUrl: 'https://work.example.test/v1' };
+    const fixture = configurationFixture({ profiles: [work], activeProfile: 'Work' });
+    const replacement = [{ ...work, name: 'Concurrent', id: WORK_ID }];
+    fixture.updates.mockImplementationOnce(async () => {
+      fixture.settings.set('profiles', replacement);
+      throw new Error('update rejected');
+    });
+    await expect(migrateProfilePoolConfiguration()).rejects.toThrow('update rejected');
+    expect(fixture.updates).toHaveBeenCalledOnce();
+    expect(fixture.settings.get('profiles')).toBe(replacement);
+  });
+
+  it('rolls back only untouched migrated UUIDs and retains concurrent additions, edits and deletions', async () => {
+    const work = { name: 'Work', baseUrl: 'https://work.example.test/v1' };
+    const personal = { id: PERSONAL_ID, name: 'Personal', baseUrl: 'https://personal.example.test/v1' };
+    const removed = { id: WORK_ID, name: 'Other', baseUrl: 'https://other.example.test/v1' };
+    const fixture = configurationFixture({ profiles: [work, personal, removed], activeProfile: 'Work' });
+    const added = { name: 'New', id: '33333333-3333-4333-8333-333333333333', apiType: 'messages', baseUrl: personal.baseUrl };
+    const edited = { ...personal, name: 'Renamed', apiType: 'responses' };
+    fixture.updates.mockImplementationOnce(async (_key: string, upgraded: unknown[]) => {
+      fixture.settings.set('profiles', [added, edited, upgraded[0]]);
+    });
+    fixture.failUpdate('activeProfile', undefined);
+    await expect(migrateProfilePoolConfiguration()).rejects.toThrow('configuration update failed');
+    expect(fixture.settings.get('profiles')).toEqual([added, edited, work]);
+    expect(fixture.updates.mock.calls.map(([key]) => key)).toEqual(['profiles', 'activeProfile', 'profiles']);
+  });
+
+  it('leaves a new active selection in place after a later migration step fails', async () => {
+    const profiles = [{ name: 'Work', id: WORK_ID, baseUrl: 'https://work.example.test/v1', apiType: 'responses' }];
+    const fixture = configurationFixture({ profiles, activeProfile: 'Work', openaiApiStrategy: 'responses' });
+    fixture.updates.mockImplementationOnce(async () => { fixture.settings.delete('activeProfile'); })
+      .mockImplementationOnce(async () => {
+        fixture.settings.set('activeProfile', 'New');
+        throw new Error('strategy write rejected');
+      });
+    await expect(migrateProfilePoolConfiguration()).rejects.toThrow('strategy write rejected');
+    expect(fixture.settings.get('activeProfile')).toBe('New');
+    expect(fixture.settings.get('openaiApiStrategy')).toBe('responses');
+    expect(fixture.updates).toHaveBeenCalledTimes(2);
+  });
 });

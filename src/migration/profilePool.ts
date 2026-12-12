@@ -24,6 +24,35 @@ interface LegacyCatalog {
 }
 export interface ProfilePoolMigrationResult { readonly migrated: boolean; readonly profiles: ConnectionProfile[] }
 
+interface ProfileChange {
+  previous: Record<string, unknown>;
+  written: Record<string, unknown>;
+}
+
+/** Re-read settings: the configuration object captured before an await can be stale. */
+function globalValue<T>(key: string): T | undefined {
+  return vscode.workspace.getConfiguration(CONFIG_SECTION).inspect<T>(key)?.globalValue;
+}
+
+function rollbackProfileChanges(previous: unknown[], written: unknown[], changes: Map<string, ProfileChange>): unknown[] | undefined {
+  const current = globalValue<unknown[]>('profiles');
+  if (!Array.isArray(current)) return undefined;
+  if (JSON.stringify(current) === JSON.stringify(written)) return previous;
+  // Keep concurrent insertions, removals, edits and reordering. The generated
+  // UUID is also the identity for a migrated entry originally lacking an ID.
+  let changed = false;
+  const merged = current.map(value => {
+    if (!record(value) || typeof value.id !== 'string') return value;
+    const id = value.id.trim().toLowerCase();
+    const change = changes.get(id);
+    if (!change || JSON.stringify(change.written) !== JSON.stringify(value)) return value;
+    changes.delete(id);
+    changed = true;
+    return change.previous;
+  });
+  return changed ? merged : undefined;
+}
+
 /** The only setting upgrade boundary that understands old route/variant declarations. */
 export async function migrateProfilePoolConfiguration(context?: vscode.ExtensionContext): Promise<ProfilePoolMigrationResult> {
   const configuration = vscode.workspace.getConfiguration(CONFIG_SECTION);
@@ -32,6 +61,7 @@ export async function migrateProfilePoolConfiguration(context?: vscode.Extension
   const previousStrategy = configuration.inspect<string>('openaiApiStrategy')?.globalValue;
   const previousIdentity = JSON.stringify(previousProfiles);
   const seenIds = new Set<string>();
+  const changes = new Map<string, ProfileChange>();
   let upgraded: unknown[] = [];
   const catalogs = new Map<string, LegacyCatalog>();
   let migratedProtocols = false;
@@ -76,6 +106,7 @@ export async function migrateProfilePoolConfiguration(context?: vscode.Extension
       // Profiles may already have a modern default while individual declarations still use the old format.
       if (Array.isArray(entry.models)) entry.models = models.map(model => record(model) ? upgradeModel(model, entry.apiType as ApiType) : model);
     }
+    if (JSON.stringify(entry) !== JSON.stringify(value)) changes.set(id, { previous: value, written: entry });
     upgraded.push(entry);
   }
   const active = previousActiveProfile.trim() ? upgraded.findIndex(profile => record(profile)
@@ -84,23 +115,37 @@ export async function migrateProfilePoolConfiguration(context?: vscode.Extension
   const profiles = normalizeConnectionProfiles(upgraded);
   // Runtime normalization may omit invalid declarations and unknown fields. It
   // is not a migration and must never become the persisted source of truth.
-  const migrated = previousActiveProfile !== '' || previousStrategy !== undefined || previousIdentity !== JSON.stringify(upgraded);
+  const profilesChanged = previousIdentity !== JSON.stringify(upgraded);
+  const migrated = previousActiveProfile !== '' || previousStrategy !== undefined || profilesChanged;
   if (!migrated) return { migrated: false, profiles };
   for (const catalog of catalogs.values()) await catalog.verifyCurrent?.();
-  if (JSON.stringify(configuration.inspect<unknown[]>('profiles')?.globalValue ?? []) !== previousIdentity
-    || (configuration.inspect<string>('activeProfile')?.globalValue ?? '') !== previousActiveProfile
-    || configuration.inspect<string>('openaiApiStrategy')?.globalValue !== previousStrategy) {
+  if (JSON.stringify(globalValue<unknown[]>('profiles') ?? []) !== previousIdentity
+    || (globalValue<string>('activeProfile') ?? '') !== previousActiveProfile
+    || globalValue<string>('openaiApiStrategy') !== previousStrategy) {
     throw new Error(t('Connections changed while migration was preparing. Reload to retry.'));
   }
+  const rollback: Array<() => Promise<void>> = [];
+  const retireSetting = async (key: string, expected: string | undefined) => {
+    if (expected === undefined) return;
+    if (globalValue<string>(key) !== expected) throw new Error(t('Connections changed while migration was preparing. Reload to retry.'));
+    await configuration.update(key, undefined, vscode.ConfigurationTarget.Global);
+    rollback.push(async () => {
+      if (globalValue(key) === undefined) await configuration.update(key, expected, vscode.ConfigurationTarget.Global);
+    });
+  };
   try {
-    await configuration.update('profiles', upgraded, vscode.ConfigurationTarget.Global);
-    await configuration.update('activeProfile', undefined, vscode.ConfigurationTarget.Global);
-    await configuration.update('openaiApiStrategy', undefined, vscode.ConfigurationTarget.Global);
+    if (profilesChanged) {
+      await configuration.update('profiles', upgraded, vscode.ConfigurationTarget.Global);
+      rollback.push(async () => {
+        const restored = rollbackProfileChanges(previousProfiles, upgraded, changes);
+        if (restored) await configuration.update('profiles', restored, vscode.ConfigurationTarget.Global);
+      });
+    }
+    if (previousActiveProfile) await retireSetting('activeProfile', previousActiveProfile);
+    await retireSetting('openaiApiStrategy', previousStrategy);
     for (const profile of profiles) await catalogs.get(profile.id)?.preserve?.(profile);
   } catch (error) {
-    await Promise.resolve(configuration.update('profiles', previousProfiles, vscode.ConfigurationTarget.Global)).catch(() => undefined);
-    await Promise.resolve(configuration.update('activeProfile', previousActiveProfile || undefined, vscode.ConfigurationTarget.Global)).catch(() => undefined);
-    await Promise.resolve(configuration.update('openaiApiStrategy', previousStrategy, vscode.ConfigurationTarget.Global)).catch(() => undefined);
+    for (const undo of rollback.reverse()) await undo().catch(() => undefined);
     throw error;
   }
   if (migratedProtocols) void vscode.window.showInformationMessage(unresolvedAuto

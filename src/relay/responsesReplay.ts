@@ -125,6 +125,15 @@ export class ResponsesReplayCollector {
     if (!this.items.has(index) && this.items.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Responses returned too many output items.');
     const prior = this.items.get(index);
     const item = cloneReplayState(raw);
+    if (item.type === 'reasoning') {
+      // The Agent Host bridge represents absent optional fields as JSON null.
+      if (item.encrypted_content === null) delete item.encrypted_content;
+      if (item.content === null) delete item.content;
+      if (item.summary === null) delete item.summary;
+    }
+    if (prior && prior.type !== item.type && (prior.type === 'function_call' || item.type === 'function_call')) {
+      throw new Error('Responses changed the type of a function call output index.');
+    }
     const sameItem = prior && (!item.id || !prior.id || item.id === prior.id);
     if (!sameItem || item.type !== prior?.type) this.completedMessageParts.delete(index);
     if (sameItem && item.type === 'message' && prior.type === 'message') {
@@ -153,7 +162,11 @@ export class ResponsesReplayCollector {
   }
 
   private index(explicit?: number, id?: string): number {
-    const index = explicit ?? (id ? this.indices.get(id) : undefined) ?? this.nextIndex;
+    const prior = id ? this.indices.get(id) : undefined;
+    if (prior !== undefined && explicit !== undefined && explicit !== prior) {
+      throw new Error('Responses changed an item output index.');
+    }
+    const index = explicit ?? prior ?? this.nextIndex;
     if (!Number.isInteger(index) || index < 0 || index >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Invalid Responses output index.');
     this.nextIndex = Math.max(this.nextIndex, index + 1);
     return index;

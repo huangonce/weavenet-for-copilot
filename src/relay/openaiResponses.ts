@@ -186,7 +186,7 @@ function processResponsesSseData(
           identity.incompleteItem = true;
         }
         const prior = pendingFunctionCalls.get(index);
-        if (identity.argumentsDone && prior && event.item.arguments) assertMatchingFunctionArguments(prior.function.arguments, event.item.arguments);
+        if (identity.argumentsDone && prior && event.item.arguments?.trim()) assertMatchingFunctionArguments(prior.function.arguments, event.item.arguments);
         const call = functionCallFromItem(event.item, index, prior);
         if (prior) call.function.arguments = prior.function.arguments;
         pendingFunctionCalls.set(index, call);
@@ -216,7 +216,7 @@ function processResponsesSseData(
         id: identity.callId ?? identity.itemId ?? `call_${index}`, type: 'function' as const,
         function: { name: identity.name ?? '', arguments: '' },
       };
-      if (event.arguments !== undefined) {
+      if (event.arguments?.trim()) {
         if (identity.argumentsDone) assertMatchingFunctionArguments(current.function.arguments, event.arguments);
         current.function.arguments = event.arguments;
       }
@@ -255,7 +255,7 @@ function processResponsesSseData(
         // the first executable call. An added item can contain plausible JSON.
         for (const [index, call] of pendingFunctionCalls) {
           const identity = state.functions?.get(index);
-          if (!identity?.argumentsDone || identity.incompleteItem || !call.function.name
+          if (!identity?.argumentsDone || identity.incompleteItem || !call.function.name?.trim() || !call.function.arguments.trim()
             || (event.response?.output?.length && index >= event.response.output.length)) {
             throw createRelayStreamError('Responses', 'received an incomplete function call');
           }
@@ -265,14 +265,7 @@ function processResponsesSseData(
         const usage = toOpenAIUsage(event.response.usage);
         if (usage) callbacks.onOpenAIUsage?.(usage);
       }
-      const outputItems = output.finish(event.response?.output);
-      // Some relays send only arguments.done after item.added. The completed
-      // batch above has been validated, so don't replay the initial placeholder.
-      if (termination === 'completed') {
-        for (const item of outputItems) {
-          if (item.type === 'function_call' && item.status === 'in_progress') item.status = 'completed';
-        }
-      }
+      const outputItems = output.finish(event.response?.output, termination === 'completed' ? pendingFunctionCalls : undefined);
       state.parts = output.parts;
       callbacks.onResponsesOutputItems?.(outputItems);
       reportResponsesMetadata(event.response, callbacks);
@@ -370,7 +363,8 @@ export async function processResponsesFullResponse(
     throw createRelayStreamError('Responses', 'invalid response envelope');
   }
   if (termination === 'completed' && payload.output?.some(item =>
-    item.type === 'function_call' && item.status !== undefined && item.status !== 'completed')) {
+    item.type === 'function_call' && ((item.status !== undefined && item.status !== 'completed')
+      || typeof item.arguments !== 'string' || !item.arguments.trim()))) {
     throw createRelayStreamError('Responses', 'received an incomplete function call');
   }
   if (termination === 'incomplete') reportIncompleteReason(payload.incomplete_details, callbacks);
@@ -457,7 +451,7 @@ function rememberFunctionIdentity(
 
 function functionCallFromItem(item: ResponsesOutputItemFunctionCall, index: number, prior?: ToolCall): ToolCall {
   return { id: item.call_id ?? prior?.id ?? item.id ?? `call_${index}`, type: 'function',
-    function: { name: item.name ?? prior?.function.name ?? '', arguments: item.arguments ?? prior?.function.arguments ?? '' } };
+    function: { name: item.name ?? prior?.function.name ?? '', arguments: item.arguments?.trim() ? item.arguments : prior?.function.arguments ?? '' } };
 }
 
 function completeFunctionItem(

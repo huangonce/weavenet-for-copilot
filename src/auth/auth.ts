@@ -96,8 +96,14 @@ export class AuthManager {
     await this.secrets.store(profileSecretKey(profile.id), value);
   }
 
-  async clearProfileApiKey(profile: AuthProfile): Promise<void> {
-    await this.deleteSecretKeys([profileSecretKey(profile.id), legacyProfileSecretKey(profile.name), bindingMarker(profile.id)]);
+  async clearProfileApiKey(profile: AuthProfile, mode: 'clearKey' | 'deleteConnection' = 'clearKey'): Promise<void> {
+    const keys = [profileSecretKey(profile.id), legacyProfileSecretKey(profile.name)];
+    const marker = bindingMarker(profile.id);
+    if (mode === 'deleteConnection') keys.push(marker);
+    // A still-configured UUID may receive a delayed plaintext write from an
+    // older host. Keep its downgrade guard even across a clear and restart.
+    else if (await this.secrets.get(marker) === undefined) await this.secrets.store(marker, '1');
+    await this.deleteSecretKeys(keys);
   }
 
   async clearAllRelayApiKeys(profiles: readonly AuthProfile[], includeGlobalLegacyKeys = true): Promise<void> {

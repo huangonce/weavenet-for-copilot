@@ -180,6 +180,49 @@ describe('Claude tool completion integrity', () => {
   const response = (events: unknown[]) => new Response(events.map(event =>
     `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`).join(''));
 
+  describe.each([false, true])('tool block ownership with replay=%s', replay => {
+    const orphan = { ...delta('{"q":"private"}'), index: 1 };
+    const textStart = { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } };
+    const secondStop = { ...stop, index: 1 };
+    it.each([
+      { name: 'orphan index', events: [start, orphan, secondStop, stop] },
+      { name: 'input on text block', events: [start, textStart, orphan, secondStop, stop] },
+      { name: 'input before start', events: [delta('{}'), start, stop] },
+      { name: 'input after stop', events: [start, stop, delta('')] },
+      { name: 'missing index', events: [start, { type: 'content_block_delta', delta: delta('{}').delta }, stop] },
+      { name: 'invalid input type', events: [start, { ...delta(''), delta: { type: 'input_json_delta', partial_json: null } }, stop] },
+      { name: 'missing input', events: [start, { ...delta(''), delta: { type: 'input_json_delta' } }, stop] },
+      { name: 'text delta on tool', events: [start, { ...delta(''), delta: { type: 'text_delta', text: 'private' } }, stop] },
+      { name: 'reusing open tool as text', events: [start, { ...textStart, index: 0 }, stop] },
+    ])('rejects $name before releasing any calls or replay', async ({ events }) => {
+      const onClaudeAssistantContent = vi.fn();
+      const cb = { ...callbacks(), onClaudeAssistantContent: replay ? onClaudeAssistantContent : undefined };
+      const valid = { ...start, index: 2, content_block: { ...start.content_block, id: 'call_2' } };
+      const result = processClaudeStream(response([
+        valid, { ...stop, index: 2 }, ...events, reason('tool_use'), { type: 'message_stop' },
+      ]), cb, 1_000);
+      await expect(result).rejects.toThrow(/tool|repeated a content block/);
+      expect(cb.onToolCall).not.toHaveBeenCalled();
+      expect(onClaudeAssistantContent).not.toHaveBeenCalled();
+      expect(cb.onContent).not.toHaveBeenCalled();
+    });
+
+    it('keeps interleaved valid arguments paired with their tool and preserves the no-argument fallback', async () => {
+      const onClaudeAssistantContent = vi.fn();
+      const cb = { ...callbacks(), onClaudeAssistantContent: replay ? onClaudeAssistantContent : undefined };
+      const second = { ...start, index: 1, content_block: { ...start.content_block, id: 'call_2' } };
+      await processClaudeStream(response([
+        start, second, delta('{"q":'), { ...delta(''), index: 1 }, secondStop, delta('"docs"}'), stop,
+        reason('tool_use'), { type: 'message_stop' },
+      ]), cb, 1_000);
+      expect(cb.onToolCall.mock.calls.map(([call]) => [call.id, call.function.arguments]))
+        .toEqual([['call_1', '{"q":"docs"}'], ['call_2', '{}']]);
+      if (replay) expect(onClaudeAssistantContent).toHaveBeenCalledExactlyOnceWith([
+        { ...start.content_block, input: { q: 'docs' } }, second.content_block,
+      ]);
+    });
+  });
+
   it.each(['message_stop', '[DONE]'])('requires an explicit tool_use stop reason before %s publishes tools', async terminal => {
     const cb = callbacks();
     await expect(processClaudeStream(response([start, delta('{}'), stop,

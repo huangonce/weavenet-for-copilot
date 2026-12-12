@@ -137,6 +137,20 @@ function processClaudeSseData(
   if (state.finished) return true;
   if (data === '[DONE]') return finishClaudeStream(tools, callbacks, state);
   const event = parseClaudeJson(data);
+  if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta') {
+    // A missing or wrong index must never turn a parameterized call into an empty one.
+    const index = event.index;
+    const pending: PendingClaudeToolCall | undefined = index === undefined ? undefined : tools.get(index);
+    if (!pending || pending.stopped || typeof event.delta.partial_json !== 'string') {
+      throw createRelayStreamError('Claude', 'invalid tool input delta or missing open tool block');
+    }
+    (state.toolBudget ??= new ReplayBudget()).reserve(event.delta.partial_json);
+    pending.sawArgumentDelta = true;
+    pending.function.arguments += event.delta.partial_json;
+  } else if (event.type === 'content_block_delta' && tools.has(event.index ?? 0)
+    && (event.delta?.type === 'text_delta' || event.delta?.type === 'thinking_delta' || event.delta?.type === 'signature_delta')) {
+    throw createRelayStreamError('Claude', 'received a non-tool delta for a tool block');
+  }
   if (callbacks.onClaudeAssistantContent) {
     state.replay ??= new ClaudeReplayCollector();
     state.replay.consume(event);
@@ -170,6 +184,9 @@ function processClaudeSseData(
     if (!Number.isInteger(index) || index < 0 || index >= MAX_PROTOCOL_REPLAY_ITEMS) {
       throw createRelayStreamError('Claude', 'received an invalid content block index');
     }
+    if (event.type === 'content_block_start' && (tools.has(index) || (event.content_block?.type === 'tool_use' && open.has(index)))) {
+      throw createRelayStreamError('Claude', 'received a repeated tool block index');
+    }
     open.add(index);
   } else if (event.type === 'content_block_stop') {
     state.openBlocks?.delete(event.index ?? 0);
@@ -181,7 +198,7 @@ function processClaudeSseData(
     if (block?.type === 'redacted_thinking') { callbacks.onReasoning('[Redacted thinking]'); state.parts++; }
   }
   if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
-    const index = event.index ?? tools.size;
+    const index = event.index ?? 0;
     const tool: PendingClaudeToolCall = {
       id: event.content_block.id ?? '',
       type: 'function',
@@ -190,7 +207,6 @@ function processClaudeSseData(
       sawArgumentDelta: false,
       stopped: false,
     };
-    if (tools.has(index)) throw createRelayStreamError('Claude', 'received a repeated tool block index');
     if (tools.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw createRelayStreamError('Claude', 'received too many tool calls');
     (state.toolBudget ??= new ReplayBudget()).reserveJson(tool);
     tools.set(index, tool);
@@ -201,18 +217,6 @@ function processClaudeSseData(
     } else if (event.delta?.type === 'thinking_delta' && event.delta.thinking) {
       callbacks.onReasoning(event.delta.thinking);
       state.parts++;
-    } else if (event.delta?.type === 'input_json_delta' && event.delta.partial_json !== undefined) {
-      const tool = tools.get(event.index ?? 0);
-      if (tool) {
-        const pending = tool as PendingClaudeToolCall;
-        if (pending.stopped) throw createRelayStreamError('Claude', 'received tool input after its block ended');
-        if (!pending.sawArgumentDelta) {
-          tool.function.arguments = '';
-          pending.sawArgumentDelta = true;
-        }
-        (state.toolBudget ??= new ReplayBudget()).reserve(event.delta.partial_json);
-        tool.function.arguments += event.delta.partial_json;
-      }
     }
   } else if (event.type === 'content_block_stop') {
     const index = event.index ?? 0;

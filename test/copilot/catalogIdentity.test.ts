@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { getConfig } from '../../src/config/config';
 import type { ExtensionConfig } from '../../src/config/config';
-import { catalogArtifactRevision, hashCatalogIdentity } from '../../src/copilot/catalogIdentity';
+import { catalogArtifactRevision, hashCatalogIdentity, replayIdentity } from '../../src/copilot/catalogIdentity';
+import { fromConfiguredModel } from '../../src/relay/models';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 
@@ -24,6 +25,16 @@ function configuration(): ExtensionConfig {
 }
 
 describe('catalog identity compatibility', () => {
+  it('binds replay to the credential, route, model and wire format', () => {
+    const config = configuration();
+    const model = fromConfiguredModel({ id: 'test', apiType: 'responses' });
+    const id = replayIdentity(config, model, 'key', 'pepper');
+    expect(replayIdentity({ ...config, models: [] }, model, 'key', 'pepper')).toBe(id);
+    expect(replayIdentity(config, model, 'rotated', 'pepper')).not.toBe(id);
+    expect(replayIdentity({ ...config, baseUrl: 'https://other.example.test/' }, model, 'key', 'pepper')).not.toBe(id);
+    expect(replayIdentity(config, { ...model, upstreamId: 'other' }, 'key', 'pepper')).not.toBe(id);
+    expect(replayIdentity(config, { ...model, openai: { encryptedReasoning: true } }, 'key', 'pepper')).not.toBe(id);
+  });
   it('preserves the serialized identity used by existing catalog snapshots', () => {
     // Literal wire identity from before the shared JSON helper; do not derive it
     // through the implementation under test or silently re-key saved snapshots.

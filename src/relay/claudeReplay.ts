@@ -28,6 +28,9 @@ export class ClaudeReplayCollector {
       if (this.stopped.has(index)) throw new Error('Claude sent content after a block ended.');
       const delta = event.delta;
       let block = this.blocks.get(index);
+      if (delta.type === 'input_json_delta' && (event.index === undefined || block?.type !== 'tool_use' || typeof delta.partial_json !== 'string')) {
+        throw createRelayStreamError('Claude', 'invalid tool input delta or missing open tool block');
+      }
       if (!block && (delta.type === 'text_delta' || delta.type === 'thinking_delta' || delta.type === 'signature_delta')) {
         if (this.blocks.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Claude returned too many content blocks.');
         block = delta.type === 'text_delta' ? { type: 'text', text: '' } : { type: 'thinking', thinking: '', signature: '' };
