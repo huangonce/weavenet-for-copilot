@@ -125,7 +125,6 @@ interface SnapshotState {
 export function snapshotChatRequest(
   rawMessages: readonly vscode.LanguageModelChatRequestMessage[],
 ): CanonicalChatRequestSnapshot {
-  assertNotProxy(rawMessages, 'The message list');
   const messageValues = readDenseArray(rawMessages, 'The message list', MAX_MESSAGES);
   const state: SnapshotState = {
     parts: 0,
@@ -208,18 +207,13 @@ function snapshotMessage(raw: unknown, index: number, state: SnapshotState): Can
   const nameValue = readHostProperty(raw, 'name', `Message ${index + 1}`);
   const role = snapshotRole(roleValue);
   if (nameValue !== undefined) assertBoundedString(nameValue, 'Message name', MAX_MESSAGE_NAME_BYTES, true);
-  assertNotProxy(contentValue, `Message ${index + 1} content`);
   const rawParts = readDenseArray(contentValue, `Message ${index + 1} content`, MAX_PARTS - state.parts);
   state.parts += rawParts.length;
-  if (state.parts > MAX_PARTS) throw snapshotLimitError();
-  const content = rawParts.flatMap((part, partIndex) => {
-    const subject = `Message ${index + 1} part ${partIndex + 1}`;
-    assertNotProxy(part, subject);
-    // Usage is response telemetry, not model input, even when consumers replay the whole stream.
-    if (role === 'assistant' && part instanceof vscode.LanguageModelDataPart
-      && readHostProperty(part, 'mimeType', subject) === 'usage') return [];
-    return [snapshotPart(part, state, subject)];
-  });
+  const content: CanonicalInputPart[] = [];
+  for (let i = 0; i < rawParts.length; i++) {
+    const part = snapshotPart(rawParts[i], state, `Message ${index + 1} part ${i + 1}`, role);
+    if (part) content.push(part);
+  }
   return Object.freeze({
     role,
     content: Object.freeze(content),
@@ -234,10 +228,14 @@ function snapshotRole(value: unknown): CanonicalMessageRole {
   throw new vscode.LanguageModelError('This message role is not supported and cannot be sent safely.');
 }
 
-function snapshotPart(raw: unknown, state: SnapshotState, subject: string): CanonicalInputPart {
+function snapshotPart(raw: unknown, state: SnapshotState, subject: string, role: CanonicalMessageRole): CanonicalInputPart | undefined {
   assertNotProxy(raw, subject);
   if (raw instanceof vscode.LanguageModelTextPart) return snapshotTextPart(raw, subject, state);
-  if (raw instanceof vscode.LanguageModelDataPart) return snapshotDataPart(raw, state, subject);
+  if (raw instanceof vscode.LanguageModelDataPart) {
+    const mime = readHostProperty(raw, 'mimeType', subject);
+    if (role === 'assistant' && mime === 'usage') return;
+    return snapshotDataValues(readHostProperty(raw, 'data', subject), mime, state, subject);
+  }
   if (raw instanceof vscode.LanguageModelToolCallPart) return snapshotToolCallPart(raw, state, subject);
   if (raw instanceof vscode.LanguageModelToolResultPart) return snapshotToolResultPart(raw, state, subject);
   if (isHostThinkingPart(raw)) return snapshotThinkingPart(raw, state, subject);
@@ -252,20 +250,10 @@ function snapshotTextPart(raw: vscode.LanguageModelTextPart, subject: string, st
   return Object.freeze({ kind: 'text' as const, value });
 }
 
-function snapshotDataPart(raw: vscode.LanguageModelDataPart, state: SnapshotState, subject: string): CanonicalDataPart {
-  return snapshotDataValues(
-    readHostProperty(raw, 'data', subject),
-    readHostProperty(raw, 'mimeType', subject),
-    state,
-    subject,
-  );
-}
-
 function snapshotStructuralImagePart(raw: unknown, state: SnapshotState, subject: string): CanonicalDataPart {
   assertRecordPrototype(raw, subject);
   const allowed = new Set(['mimeType', 'mime_type', 'mediaType', 'data', 'value', 'bytes']);
-  const keys = readOwnEnumerableKeys(raw, subject);
-  if (keys.some((key) => !allowed.has(key))) throw unsupportedPartError(subject);
+  if (Object.keys(raw).some(key => !allowed.has(key))) throw unsupportedPartError(subject);
   const mime = readSingleAlias(raw, ['mimeType', 'mime_type', 'mediaType'], subject);
   const data = readSingleAlias(raw, ['data', 'value', 'bytes'], subject);
   if (typeof mime !== 'string' || !mime.trim().toLowerCase().startsWith('image/')) throw unsupportedPartError(subject);
@@ -303,7 +291,7 @@ function snapshotDataValues(data: unknown, mime: unknown, state: SnapshotState, 
   return Object.freeze({
     kind: 'data' as const,
     mimeType,
-    base64: Buffer.from(bytes).toString('base64'),
+    base64: bytes.toString('base64'),
     byteLength: bytes.byteLength,
   });
 }
@@ -318,7 +306,8 @@ function snapshotToolCallPart(
   const input = readHostProperty(raw, 'input', subject);
   assertBoundedString(callId, `${subject} call ID`, MAX_CALL_ID_BYTES, false);
   assertBoundedString(name, `${subject} tool name`, MAX_TOOL_NAME_BYTES, false);
-  const inputJson = canonicalizeToolJson(input, state, `${subject} input`);
+  const snapshot = snapshotStrictJson(input, state, `${subject} input`, 'A cyclic tool input cannot be sent safely.');
+  const inputJson = JSON.stringify(snapshot.value);
   return Object.freeze({ kind: 'toolCall' as const, callId, name, inputJson });
 }
 
@@ -330,15 +319,15 @@ function snapshotToolResultPart(
   const callId = readHostProperty(raw, 'callId', subject);
   const contentValue = readHostProperty(raw, 'content', subject);
   assertBoundedString(callId, `${subject} call ID`, MAX_CALL_ID_BYTES, false);
-  assertNotProxy(contentValue, `${subject} content`);
   const rawContent = readDenseArray(contentValue, `${subject} content`, MAX_PARTS - state.parts);
   state.parts += rawContent.length;
-  if (state.parts > MAX_PARTS) throw snapshotLimitError();
   const content = rawContent.map((part, index): CanonicalToolResultContentPart => {
     const nestedSubject = `${subject} content ${index + 1}`;
     assertNotProxy(part, nestedSubject);
     if (part instanceof vscode.LanguageModelTextPart) return snapshotTextPart(part, nestedSubject, state);
-    if (part instanceof vscode.LanguageModelDataPart) return snapshotDataPart(part, state, nestedSubject);
+    if (part instanceof vscode.LanguageModelDataPart) {
+      return snapshotDataValues(readHostProperty(part, 'data', nestedSubject), readHostProperty(part, 'mimeType', nestedSubject), state, nestedSubject);
+    }
     try {
       return snapshotStructuralImagePart(part, state, nestedSubject);
     } catch (error) {
@@ -370,8 +359,10 @@ function snapshotThinkingPart(raw: object, state: SnapshotState, subject: string
   const summary: CanonicalReasoningSummary[] = [];
   if (metadata !== undefined && metadata !== null) {
     assertHostRecord(metadata, `${subject} metadata`);
-    const replay = readHostProperty(metadata, PROTOCOL_REPLAY_METADATA_KEY, `${subject} metadata`);
-    if (replay !== undefined && replay !== null) protocolReplay = snapshotProtocolReplay(replay, state, subject);
+    if (Object.hasOwn(metadata, PROTOCOL_REPLAY_METADATA_KEY)) {
+      const replay = readOwnData(metadata, PROTOCOL_REPLAY_METADATA_KEY, `${subject} metadata`);
+      if (replay != null) protocolReplay = snapshotProtocolReplay(replay, state, subject);
+    }
     if (Object.hasOwn(metadata, VISION_REPLAY_METADATA_KEY)) {
       const vision = readOwnData(metadata, VISION_REPLAY_METADATA_KEY, `${subject} metadata`);
       if (vision !== undefined && vision !== null) visionReplay = snapshotVisionReplay(vision, state, subject);
@@ -380,20 +371,20 @@ function snapshotThinkingPart(raw: object, state: SnapshotState, subject: string
       ?? readHostProperty(metadata, 'encrypted', `${subject} metadata`);
     let hostReplay: Record<string, unknown> | undefined;
     try {
-      hostReplay = decodeHostReplayMetadata(hostEncrypted);
+      hostReplay = decodeHostReplayMetadata(hostEncrypted, protocolReplay, visionReplay);
     } catch {
       throw new vscode.LanguageModelError('Invalid host replay metadata cannot be sent safely.');
     }
     if (hostReplay) {
       const protocol = hostReplay[PROTOCOL_REPLAY_METADATA_KEY];
       const vision = hostReplay[VISION_REPLAY_METADATA_KEY];
-      if (protocol !== undefined) {
+      if (protocol !== undefined && protocol !== protocolReplay) {
         if (protocolReplay && JSON.stringify(protocolReplay) !== JSON.stringify(protocol)) {
           throw new vscode.LanguageModelError('Conflicting host protocol replay metadata cannot be sent safely.');
         }
         protocolReplay ??= snapshotProtocolReplay(protocol, state, subject);
       }
-      if (vision !== undefined) {
+      if (vision !== undefined && vision !== visionReplay) {
         if (visionReplay && JSON.stringify(visionReplay) !== JSON.stringify(vision)) {
           throw new vscode.LanguageModelError('Conflicting host vision replay metadata cannot be sent safely.');
         }
@@ -415,7 +406,6 @@ function snapshotThinkingPart(raw: object, state: SnapshotState, subject: string
       }
       const rawSummary = readHostProperty(carried, 'summary', `${subject} reasoning metadata`);
       if (rawSummary !== undefined && rawSummary !== null) {
-        assertNotProxy(rawSummary, `${subject} reasoning summary`);
         const entries = readDenseArray(rawSummary, `${subject} reasoning summary`, MAX_REASONING_SUMMARIES);
         for (const entry of entries) {
           assertHostRecord(entry, `${subject} reasoning summary entry`);
@@ -509,7 +499,6 @@ function snapshotThinkingText(rawValue: unknown, state: SnapshotState, subject: 
     consumeTextBudget(state, rawValue);
     return rawValue;
   }
-  assertNotProxy(rawValue, `${subject} thinking text`);
   const values = readDenseArray(rawValue, `${subject} thinking text`, MAX_PARTS);
   let bytes = 0;
   const chunks = values.map((chunk) => {
@@ -522,21 +511,19 @@ function snapshotThinkingText(rawValue: unknown, state: SnapshotState, subject: 
   return chunks.join('');
 }
 
-function canonicalizeToolJson(value: unknown, state: SnapshotState, subject: string): string {
-  return snapshotStrictJson(value, state, subject, 'A cyclic tool input cannot be sent safely.').json;
-}
-
 function snapshotStrictJson(
   value: unknown,
   state: Pick<SnapshotState, 'jsonNodes' | 'jsonProperties' | 'toolJsonBytes'>,
   subject: string,
   cycleMessage: string,
-): { readonly value: unknown; readonly json: string; readonly jsonBytes: number } {
+): { readonly value: unknown; readonly jsonBytes: number } {
   const active = new WeakSet<object>();
-  let estimatedJsonBytes = 0;
+  // Literals, escaped strings and punctuation account for the exact compact
+  // JSON size, including repeated references. Only tool calls need the string.
+  let jsonBytes = 0;
   const consumeJsonBytes = (bytes: number): void => {
-    estimatedJsonBytes += bytes;
-    if (estimatedJsonBytes > MAX_TOOL_JSON_BYTES) throw snapshotLimitError();
+    jsonBytes += bytes;
+    if (jsonBytes > MAX_TOOL_JSON_BYTES) throw snapshotLimitError();
   };
   const visit = (candidate: unknown, depth: number, path: string): unknown => {
     if (candidate === null) {
@@ -554,7 +541,7 @@ function snapshotStrictJson(
     }
     if (typeof candidate === 'number') {
       if (!Number.isFinite(candidate)) throw unsupportedToolJsonError(path);
-      consumeJsonBytes(Buffer.byteLength(JSON.stringify(candidate), 'utf8'));
+      consumeJsonBytes(String(candidate).length);
       return candidate;
     }
     if (!candidate || typeof candidate !== 'object') throw unsupportedToolJsonError(path);
@@ -573,7 +560,7 @@ function snapshotStrictJson(
         return Object.freeze(items.map((item, index) => visit(item, depth + 1, `${path}[${index}]`)));
       }
       assertRecordPrototype(candidate, path);
-      const keys = readOwnEnumerableKeys(candidate, path);
+      const keys = Object.keys(candidate);
       state.jsonProperties += keys.length;
       if (state.jsonProperties > MAX_JSON_PROPERTIES) throw snapshotLimitError();
       consumeJsonBytes(2 + Math.max(0, keys.length - 1));
@@ -581,12 +568,7 @@ function snapshotStrictJson(
       for (const key of keys) {
         assertBoundedString(key, `${path} property name`, MAX_TOOL_JSON_KEY_BYTES, true);
         consumeJsonBytes(jsonStringBytes(key) + 1);
-        Object.defineProperty(clone, key, {
-          value: visit(readOwnData(candidate, key, path), depth + 1, `${path}.${key}`),
-          enumerable: true,
-          configurable: false,
-          writable: false,
-        });
+        clone[key] = visit(readOwnData(candidate, key, path), depth + 1, `${path}.${key}`);
       }
       return Object.freeze(clone);
     } finally {
@@ -594,16 +576,12 @@ function snapshotStrictJson(
     }
   };
   const snapshot = visit(value, 0, subject);
-  const json = JSON.stringify(snapshot);
-  const jsonBytes = Buffer.byteLength(json, 'utf8');
-  if (jsonBytes > MAX_TOOL_JSON_BYTES) throw snapshotLimitError();
   state.toolJsonBytes += jsonBytes;
   if (state.toolJsonBytes > MAX_TOTAL_TOOL_JSON_BYTES) throw snapshotLimitError();
-  return { value: snapshot, json, jsonBytes };
+  return { value: snapshot, jsonBytes };
 }
 
 function snapshotTools(value: unknown): readonly vscode.LanguageModelChatTool[] {
-  assertNotProxy(value, 'The response tool list');
   const values = readDenseArray(value, 'The response tool list', MAX_TOOLS);
   const state = { jsonNodes: 0, jsonProperties: 0, toolJsonBytes: 0 };
   let definitionBytes = 2 + Math.max(0, values.length - 1);
@@ -695,14 +673,11 @@ function binaryByteLength(value: unknown, subject: string): number {
   throw new vscode.LanguageModelError(`${subject} has invalid binary data and cannot be sent safely.`);
 }
 
-function copyBytes(value: unknown, subject: string, expectedLength: number): Uint8Array {
+function copyBytes(value: unknown, subject: string, expectedLength: number): Buffer {
   try {
-    const copy = new Uint8Array(expectedLength);
-    if (value instanceof Uint8Array) {
-      Uint8Array.prototype.set.call(copy, value);
-    } else {
-      Uint8Array.prototype.set.call(copy, new Uint8Array(value as ArrayBuffer));
-    }
+    const copy = Buffer.alloc(expectedLength);
+    const source = value instanceof Uint8Array ? value : new Uint8Array(value as ArrayBuffer);
+    Uint8Array.prototype.set.call(copy, source);
     return copy;
   } catch {
     throw new vscode.LanguageModelError(`${subject} binary data cannot be copied safely.`);
@@ -716,8 +691,8 @@ function readSingleAlias(record: object, names: readonly string[], subject: stri
 }
 
 function readDenseArray(value: unknown, subject: string, maxLength: number, allowHostAccessors = true): unknown[] {
-  if (!Array.isArray(value)) throw new vscode.LanguageModelError(`${subject} must be an array and cannot be sent safely.`);
   assertNotProxy(value, subject);
+  if (!Array.isArray(value)) throw new vscode.LanguageModelError(`${subject} must be an array and cannot be sent safely.`);
   const length = (value as unknown[]).length;
   if (!Number.isSafeInteger(length) || length < 0 || length > maxLength) throw snapshotLimitError();
   const result: unknown[] = [];
@@ -757,23 +732,6 @@ function arrayBufferByteLength(value: ArrayBuffer): number {
 function consumeTextBudget(state: SnapshotState, value: string): void {
   state.textBytes += Buffer.byteLength(value, 'utf8');
   if (state.textBytes > MAX_TOTAL_TEXT_BYTES) throw snapshotLimitError();
-}
-
-function readOwnEnumerableKeys(record: object, subject: string): string[] {
-  assertNotProxy(record, subject);
-  let descriptors: Record<string, PropertyDescriptor>;
-  try {
-    descriptors = Object.getOwnPropertyDescriptors(record);
-  } catch {
-    throw new vscode.LanguageModelError(`${subject} is dynamic and cannot be inspected safely.`);
-  }
-  const keys: string[] = [];
-  for (const [key, descriptor] of Object.entries(descriptors)) {
-    if (!descriptor.enumerable) continue;
-    if (!('value' in descriptor)) throw new vscode.LanguageModelError(`${subject} contains an accessor and cannot be sent safely.`);
-    keys.push(key);
-  }
-  return keys;
 }
 
 function readOwnData(record: unknown, key: string, subject: string): unknown {

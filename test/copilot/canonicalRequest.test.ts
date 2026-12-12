@@ -50,6 +50,22 @@ describe('canonical chat request snapshot', () => {
     expect(() => snapshotChatRequest([user(usage)])).toThrow(/non-image data attachment/);
   });
 
+  it('reads the assistant MIME type once and copies only the selected image range', () => {
+    const bytes = Uint8Array.of(7, 1, 2, 3, 8);
+    const image = new vscode.LanguageModelDataPart(bytes.subarray(1, 4), 'image/png');
+    const mime = vi.fn().mockReturnValueOnce('image/png').mockReturnValue('usage');
+    Object.defineProperty(image, 'mimeType', { get: mime });
+    const result = snapshotChatRequest([assistant(image)]);
+    bytes.fill(0);
+    expect(mime).toHaveBeenCalledOnce();
+    expect(result.messages[0].content).toEqual([{ kind: 'data', mimeType: 'image/png', byteLength: 3, base64: 'AQID' }]);
+  });
+
+  it('rejects shared backing stores before copying an image', () => {
+    const image = new Uint8Array(new SharedArrayBuffer(8));
+    expect(() => snapshotChatRequest([user(new vscode.LanguageModelDataPart(image, 'image/png'))])).toThrow(/binary data/);
+  });
+
   it('accepts host-revived message and options containers with non-Object prototypes', () => {
     class HostMessage {
       role = vscode.LanguageModelChatMessageRole.User;
@@ -274,6 +290,28 @@ describe('canonical chat request snapshot', () => {
         new vscode.LanguageModelToolCallPart('invalid', 'tool', input as never),
       )])).toThrow();
     }
+  });
+
+  it('preserves reserved property names and rejects getters without invoking them', () => {
+    const input = { ['__proto__']: { flag: true }, constructor: 'label', 'escaped"\n': [1e-9, -0, '汉\ud800'] };
+    const call = new vscode.LanguageModelToolCallPart('call', 'lookup', input);
+    const part = snapshotChatRequest([assistant(call)]).messages[0].content[0];
+    expect(part).toMatchObject({ inputJson: JSON.stringify(input) });
+    const getter = vi.fn();
+    Object.defineProperty(input, 'sensitive', { enumerable: true, get: getter });
+    expect(() => snapshotChatRequest([assistant(call)])).toThrow();
+    expect(getter).not.toHaveBeenCalled();
+  });
+
+  it('charges exact escaped UTF-8 bytes at the 4 MiB JSON boundary', () => {
+    const text = '\n'.repeat(1024 * 1024 - 8);
+    const input = { a: text, b: text, c: '' };
+    const padding = 4 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(input));
+    input.c = 'x'.repeat(padding);
+    const call = new vscode.LanguageModelToolCallPart('call', 'lookup', input);
+    expect(() => snapshotChatRequest([assistant(call)])).not.toThrow();
+    input.c += 'x';
+    expect(() => snapshotChatRequest([assistant(call)])).toThrow('too large or complex');
   });
 
   it('rejects oversized dense arrays before reading their entries', () => {

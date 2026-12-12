@@ -111,6 +111,8 @@ export async function readSseStream(response: Response, options: SseReaderOption
   try {
     while (true) {
       const { value, done } = await readWithIdleTimeout(reader, options.idleTimeoutMs, options.token);
+      // An already queued chunk can win the read race in the same turn as cancellation.
+      if (options.token?.isCancellationRequested) throw cancellationError();
       if (done) return parser.consume(decoder.decode());
       for (let offset = 0; offset < value.byteLength; offset += SSE_DECODE_SLICE_BYTES) {
         const slice = value.subarray(offset, Math.min(offset + SSE_DECODE_SLICE_BYTES, value.byteLength));
@@ -128,8 +130,8 @@ export async function readSseStream(response: Response, options: SseReaderOption
  * https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
  */
 class SseDataParser {
-  private line = '';
-  private readonly data: string[] = [];
+  private partialLine = '';
+  private data: string | undefined;
   private eventType: string | undefined;
   private eventBytes = 0;
   private skipLineFeed = false;
@@ -140,30 +142,38 @@ class SseDataParser {
   }
 
   consume(decoded: string): boolean {
+    if (!decoded.length) return false;
     let start = 0;
-    for (let index = 0; index < decoded.length; index++) {
-      const code = decoded.charCodeAt(index);
-      if (this.skipLineFeed) {
-        this.skipLineFeed = false;
-        if (code === 10) {
-          if (this.eventBytes > 0) this.reserve(1);
-          start = index + 1;
-          continue;
-        }
-      }
-      if (code !== 10 && code !== 13) continue;
-      this.append(decoded.slice(start, index));
-      this.skipLineFeed = code === 13;
-      start = index + 1;
-      if (this.endLine()) return true;
+    if (this.skipLineFeed && decoded.charCodeAt(0) === 10) {
+      if (this.eventBytes) this.reserve(1);
+      start = 1;
     }
-    this.append(decoded.slice(start));
-    return false;
-  }
+    this.skipLineFeed = decoded.endsWith('\r');
 
-  private append(value: string): void {
-    this.reserve(Buffer.byteLength(value, 'utf8'));
-    this.line += value;
+    // Advance each search independently so mixed CR/LF streams stay linear.
+    let cr = decoded.indexOf('\r', start);
+    let lf = decoded.indexOf('\n', start);
+    while (cr >= 0 || lf >= 0) {
+      const end = cr >= 0 && (lf < 0 || cr < lf) ? cr : lf;
+      const endingBytes = end === cr && lf === cr + 1 ? 2 : 1;
+      if (end === start && !this.partialLine) {
+        if (this.dispatch()) return true;
+      } else {
+        const part = decoded.slice(start, end);
+        this.reserve(Buffer.byteLength(part) + endingBytes);
+        this.field(this.partialLine + part);
+        this.partialLine = '';
+      }
+      start = end + endingBytes;
+      if (cr === end) cr = decoded.indexOf('\r', start);
+      if (lf === start - 1) lf = decoded.indexOf('\n', start);
+    }
+    if (start < decoded.length) {
+      const tail = decoded.slice(start);
+      this.reserve(Buffer.byteLength(tail));
+      this.partialLine += tail;
+    }
+    return false;
   }
 
   private reserve(bytes: number): void {
@@ -173,29 +183,24 @@ class SseDataParser {
     }
   }
 
-  private endLine(): boolean {
-    const line = this.line;
-    this.line = '';
-    if (!line) {
-      const data = this.data.length > 0 ? this.data.join('\n') : undefined;
-      const eventType = this.eventType;
-      this.data.length = 0;
-      this.eventType = undefined;
-      this.eventBytes = 0;
-      if (data === undefined) return false;
-      return eventType === undefined ? this.options.onEventData(data) : this.options.onEventData(data, eventType);
+  private field(line: string): void {
+    if (line.startsWith('data:') || line === 'data') {
+      const value = line.slice(line[5] === ' ' ? 6 : 5);
+      this.data = this.data === undefined ? value : this.data + '\n' + value;
+    } else if (this.options.includeEventType && (line.startsWith('event:') || line === 'event')) {
+      this.eventType = line.slice(line[6] === ' ' ? 7 : 6);
     }
-    // Include field/comment line endings in the local event memory budget.
-    this.reserve(1);
-    if (line.startsWith(':')) return false;
-    const colon = line.indexOf(':');
-    const field = colon < 0 ? line : line.slice(0, colon);
-    if (field !== 'data' && !(field === 'event' && this.options.includeEventType)) return false;
-    let value = colon < 0 ? '' : line.slice(colon + 1);
-    if (value.startsWith(' ')) value = value.slice(1);
-    if (field === 'data') this.data.push(value);
-    else this.eventType = value;
-    return false;
+  }
+
+  private dispatch(): boolean {
+    const { data, eventType } = this;
+    this.eventBytes = 0;
+    this.eventType = undefined;
+    this.data = undefined;
+    if (data === undefined) return false;
+    const terminal = eventType === undefined ? this.options.onEventData(data) : this.options.onEventData(data, eventType);
+    if (this.options.token?.isCancellationRequested) throw cancellationError();
+    return terminal;
   }
 }
 

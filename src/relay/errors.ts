@@ -46,6 +46,7 @@ export function createRelayResponseParseError(
 }
 
 type IncompleteStreamReason = 'missing-terminal-event' | 'empty-response' | 'missing-terminal-empty-response';
+const CONTEXT_WINDOW_MESSAGE = "The request exceeds this model's context window. Start a new chat or reduce attached files and workspace context.";
 
 export class RelayStreamError extends Error {
   constructor(
@@ -70,72 +71,33 @@ export function createRelayRequestError(
   responseRequestId?: string,
 ): RelayRequestError {
   const responseKind = classifyResponse(contentType, body);
-  const upstreamMessage = extractUpstreamMessage(body, responseKind);
-  const detail = extractUpstreamDetail(body, responseKind);
-  const requestId = detail.requestId ?? stringField(responseRequestId);
-
-  if (upstreamMessage && isContextWindowError(upstreamMessage)) {
-    return new RelayRequestError(
-      "The request exceeds this model's context window. Start a new chat or reduce attached files and workspace context.",
-      status,
-      responseKind,
-      detail.code,
-      detail.type,
-      requestId,
-    );
-  }
-
+  const { message, code, type, requestId } = responseDetail(body, responseKind);
   const statusLabel = `HTTP ${status}${statusText ? ` ${statusText}` : ''}`;
-  if (status === 426) {
-    return new RelayRequestError(
-      `Relay request failed: ${statusLabel} - this endpoint is served over WebSocket, but the extension uses HTTP streaming. Use a relay group that exposes the Responses API over HTTP, or route this model to Chat Completions.`,
-      status,
-      responseKind,
-      detail.code,
-      detail.type,
-      requestId,
-    );
-  }
-  if (responseKind === 'html') {
+  let description: string;
+  if (message && isContextWindowError(message)) {
+    description = CONTEXT_WINDOW_MESSAGE;
+  } else if (status === 426) {
+    description = `Relay request failed: ${statusLabel} - this endpoint is served over WebSocket, but the extension uses HTTP streaming. Use a relay group that exposes the Responses API over HTTP, or route this model to Chat Completions.`;
+  } else if (responseKind === 'html') {
     const hint = status === 502
       ? ' The upstream connection failed. If this occurred at the end of a long conversation, start a new chat or reduce attached context.'
       : '';
-    return new RelayRequestError(`Relay gateway returned ${statusLabel}.${hint}`, status, responseKind, detail.code, detail.type, requestId);
+    description = `Relay gateway returned ${statusLabel}.${hint}`;
+  } else {
+    description = `Relay request failed: ${statusLabel}${message ? ` - ${truncate(message, 300)}` : ''}`;
   }
-
-  const suffix = upstreamMessage ? ` - ${truncate(upstreamMessage, 300)}` : '';
-  return new RelayRequestError(`Relay request failed: ${statusLabel}${suffix}`, status, responseKind, detail.code, detail.type, requestId);
+  return new RelayRequestError(description, status, responseKind, code, type, requestId ?? stringField(responseRequestId));
 }
 
 export function createRelayStreamError(
   protocol: RelayStreamError['protocol'],
   upstreamError?: unknown,
 ): RelayStreamError {
-  const detail = detailFromValue(upstreamError);
-  const upstreamMessage = typeof upstreamError === 'string'
-    ? upstreamError
-    : findMessage(upstreamError);
-  const rateLimited = isRateLimited(detail.code, detail.type, upstreamMessage);
-  if (upstreamMessage && isContextWindowError(upstreamMessage)) {
-    return new RelayStreamError(
-      "The request exceeds this model's context window. Start a new chat or reduce attached files and workspace context.",
-      protocol,
-      detail.code,
-      detail.type,
-      detail.requestId,
-      rateLimited,
-    );
-  }
-
-  const messageDetail = upstreamMessage ? ` - ${truncate(upstreamMessage, 300)}` : '';
-  return new RelayStreamError(
-    `Relay ${protocol} stream failed${messageDetail}`,
-    protocol,
-    detail.code,
-    detail.type,
-    detail.requestId,
-    rateLimited,
-  );
+  const { message, code, type, requestId } = typeof upstreamError === 'string'
+    ? { message: upstreamError } : detailFromValue(upstreamError);
+  const description = message && isContextWindowError(message) ? CONTEXT_WINDOW_MESSAGE
+    : `Relay ${protocol} stream failed${message ? ` - ${truncate(message, 300)}` : ''}`;
+  return new RelayStreamError(description, protocol, code, type, requestId, isRateLimited(code, type, message));
 }
 
 export function createIncompleteStreamError(
@@ -163,59 +125,45 @@ function classifyResponse(
   return 'text';
 }
 
-function extractUpstreamMessage(
-  body: string,
-  responseKind: RelayRequestError['responseKind'],
-): string | undefined {
-  if (responseKind === 'json') {
-    return messageFromJson(body);
-  }
-  if (responseKind === 'sse') {
-    for (const line of body.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      const message = messageFromJson(trimmed.slice('data:'.length).trim());
-      if (message) return message;
+interface ErrorDetail {
+  message?: string;
+  code?: string;
+  type?: string;
+  requestId?: string;
+}
+
+function responseDetail(body: string, kind: RelayRequestError['responseKind']): ErrorDetail {
+  if (kind === 'json') return parseDetail(body);
+  if (kind === 'text') return { message: body.trim() };
+  if (kind !== 'sse') return {};
+  // Keep metadata from the first data line, even if the message arrives later.
+  let first: ErrorDetail | undefined;
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const detail = parseDetail(trimmed.slice('data:'.length).trim());
+    first ??= detail;
+    if (detail.message) {
+      first.message = detail.message;
+      break;
     }
   }
-  if (responseKind === 'text') {
-    return body.trim() || undefined;
-  }
-  return undefined;
+  return first ?? {};
 }
 
-function messageFromJson(value: string): string | undefined {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return findMessage(parsed);
-  } catch {
-    return undefined;
-  }
+function parseDetail(value: string): ErrorDetail {
+  try { return detailFromValue(JSON.parse(value)); }
+  catch { return {}; }
 }
 
-function extractUpstreamDetail(
-  body: string,
-  responseKind: RelayRequestError['responseKind'],
-): { code?: string; type?: string; requestId?: string } {
-  if (responseKind !== 'json' && responseKind !== 'sse') return {};
-  const value = responseKind === 'sse'
-    ? body.split(/\r?\n/).find((line) => line.trim().startsWith('data:'))?.trim().slice('data:'.length).trim()
-    : body;
-  if (!value) return {};
-  try {
-    return detailFromValue(JSON.parse(value));
-  } catch {
-    return {};
-  }
-}
-
-function detailFromValue(value: unknown): { code?: string; type?: string; requestId?: string } {
+function detailFromValue(value: unknown): ErrorDetail {
   if (!value || typeof value !== 'object') return {};
   const payload = value as Record<string, unknown>;
   const error = payload.error && typeof payload.error === 'object'
     ? payload.error as Record<string, unknown>
     : payload;
   return {
+    message: findMessage(payload),
     code: stringField(error.code),
     type: stringField(error.type),
     requestId: stringField(error.request_id) ?? stringField(payload.request_id),

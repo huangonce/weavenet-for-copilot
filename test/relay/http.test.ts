@@ -90,6 +90,44 @@ describe('shared SSE reader', () => {
     expect(onEventData).toHaveBeenCalledExactlyOnceWith('first\nsecond\nthird');
   });
 
+  it.each([true, false])('resets data and event fields across mixed boundaries, bytewise=%s', async bytewise => {
+    const response = chunksResponse('event: stale\r\n\r\nevent: one\nevent:  two\rdata: x\r\ndata\ndata: z\n\ndata:\r\rdata: last\n\n', bytewise);
+    const onEventData = vi.fn(() => false);
+    await readSseStream(response, { protocol: 'Responses', idleTimeoutMs: 1_000, includeEventType: true, onEventData });
+    expect(onEventData.mock.calls).toEqual([['x\n\nz', ' two'], [''], ['last']]);
+  });
+
+  it.each(['\n', '\r', '\r\n'])('counts each byte before the blank line for %j, including split CRLF', async newline => {
+    const fields = [': comment', 'event: message', 'data: 汉🙂', ''].join(newline);
+    const maxEventBytes = Buffer.byteLength(fields);
+    const onEventData = vi.fn(() => false);
+    const options = { protocol: 'OpenAI' as const, idleTimeoutMs: 1_000, maxEventBytes, onEventData };
+    for (const bytewise of [false, true]) {
+      await readSseStream(chunksResponse(fields + newline, bytewise), options);
+      await expect(readSseStream(chunksResponse(fields + newline, bytewise), { ...options, maxEventBytes: maxEventBytes - 1 }))
+        .rejects.toThrow('SSE event exceeds');
+    }
+    expect(onEventData.mock.calls).toEqual([['汉🙂'], ['汉🙂']]);
+  });
+
+  it('preserves a split UTF-8 character at the internal 64 KiB decode boundary', async () => {
+    const value = 'x'.repeat(64 * 1024 - 7) + '🙂';
+    const onEventData = vi.fn(() => false);
+    await readSseStream(chunksResponse(`data: ${value}\r\n\r\n`), {
+      protocol: 'OpenAI', idleTimeoutMs: 1_000, onEventData,
+    });
+    expect(onEventData).toHaveBeenCalledExactlyOnceWith(value);
+  });
+
+  it('rejects truncated UTF-8 in an unfinished SSE line at EOF', async () => {
+    const onEventData = vi.fn(() => false);
+    const body = Buffer.concat([Buffer.from('data: partial'), Buffer.of(0xf0, 0x9f)]);
+    await expect(readSseStream(new Response(body), {
+      protocol: 'Responses', idleTimeoutMs: 1_000, onEventData,
+    })).rejects.toThrow(/utf-8/i);
+    expect(onEventData).not.toHaveBeenCalled();
+  });
+
   it.each(['', '\n', '\r', '\r\n'])('discards the pending event at EOF after %j', async (ending) => {
     const onEventData = vi.fn(() => false);
     await expect(readSseStream(chunksResponse(`data: incomplete${ending}`, true), {
@@ -172,6 +210,33 @@ describe('shared SSE reader', () => {
     cancellation.cancel();
     await expect(pending).rejects.toMatchObject({ name: 'CancellationError' });
     expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+  });
+
+  it('stops dispatching the current chunk when an event callback cancels the request', async () => {
+    const cancellation = controlledCancellationToken();
+    const response = chunksResponse('data: first\n\ndata: terminal\n\n');
+    const onEventData = vi.fn((data: string) => {
+      cancellation.cancel();
+      return data === 'terminal';
+    });
+    await expect(readSseStream(response, {
+      protocol: 'Responses', idleTimeoutMs: 1_000, token: cancellation.token, onEventData,
+    })).rejects.toMatchObject({ name: 'CancellationError' });
+    expect(onEventData).toHaveBeenCalledExactlyOnceWith('first');
+    expect(response.body?.locked).toBe(false);
+  });
+
+  it('discards an already queued chunk when cancellation wins before dispatch', async () => {
+    const cancellation = controlledCancellationToken();
+    const response = chunksResponse('data: queued\n\n');
+    const onEventData = vi.fn(() => true);
+    const pending = readSseStream(response, {
+      protocol: 'OpenAI', idleTimeoutMs: 1_000, token: cancellation.token, onEventData,
+    });
+    cancellation.cancel();
+    await expect(pending).rejects.toMatchObject({ name: 'CancellationError' });
+    expect(onEventData).not.toHaveBeenCalled();
     expect(response.body?.locked).toBe(false);
   });
 });

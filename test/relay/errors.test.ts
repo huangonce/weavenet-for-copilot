@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { createIncompleteStreamError, createRelayRequestError, createRelayResponseParseError, createRelayStreamError } from '../../src/relay/errors';
 import { formatLogError } from '../../src/copilot/requestDiagnostics';
@@ -10,6 +10,38 @@ import {
 } from '../../src/copilot/connection';
 
 describe('relay error mapping', () => {
+  it('parses an HTTP JSON failure once and preserves nested request ID precedence', () => {
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const error = createRelayRequestError(400, '', 'application/json',
+        '{"request_id":"outer","error":{"code":"quota","message":"private","request_id":"inner"}}', 'header');
+      expect(parse).toHaveBeenCalledOnce();
+      expect(error).toMatchObject({ upstreamCode: 'quota', requestId: 'inner' });
+      expect(toLanguageModelError(error)).toMatchObject({ code: 'Blocked' });
+      expect(formatLogError(error)).not.toContain('private');
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('retains first-frame metadata while reading context details from a later SSE event', () => {
+    const body = [
+      ': keepalive', 'event: error', ' data: {"error":{"type":"upstream_error"},"request_id":"first"}', '',
+      'data: {broken', 'data: {"request_id":"later","detail":{"message":"maximum context, private text"}}',
+    ].join('\r\n');
+    const error = createRelayRequestError(400, '', 'text/event-stream', body, 'header');
+    expect(error).toMatchObject({ responseKind: 'sse', upstreamType: 'upstream_error', requestId: 'first' });
+    expect(error.message).toContain('context window');
+    expect(error.message).not.toContain('private text');
+  });
+
+  it('uses the gateway ID after an invalid SSE first frame and still recognizes later quota errors', () => {
+    const error = createRelayRequestError(400, '', 'text/event-stream',
+      'data: {broken\n\ndata: {"request_id":"later","message":"quota exceeded"}\n\n', 'header');
+    expect(error.requestId).toBe('header');
+    expect(toLanguageModelError(error)).toMatchObject({ code: 'Blocked' });
+  });
+
   it('explains HTML directory responses without interpreting HTTP 200 as a working API', () => {
     const failure = createRelayResponseParseError(200, 'text/html', '<html>private login page</html>', 'https://relay.example.test/models', 'req_models');
     const result = describeConnectionTestError(failure);

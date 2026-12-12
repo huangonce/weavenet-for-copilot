@@ -21,7 +21,7 @@ mock._compile(ts.transpileModule(fs.readFileSync(mockPath, 'utf8'), {
 }).outputText, mockPath);
 
 const originalLoad = Module._load;
-let metadata, cache, chat, helpers, prefixes;
+let metadata, cache, chat, helpers, prefixes, canonical, replay, carrier;
 try {
   Module._load = function (name, parent, isMain) {
     return name === 'vscode' ? mock.exports : originalLoad.call(this, name, parent, isMain);
@@ -31,6 +31,9 @@ try {
   chat = require(path.join(compiledRoot, 'relay/openai.js'));
   helpers = require(path.join(compiledRoot, 'copilot/helpers.js'));
   prefixes = require(path.join(compiledRoot, 'copilot/claudePrefix.js'));
+  canonical = require(path.join(compiledRoot, 'copilot/canonicalRequest.js'));
+  replay = require(path.join(compiledRoot, 'copilot/replayConversion.js'));
+  carrier = require(path.join(compiledRoot, 'copilot/hostReplayCarrier.js'));
 } finally {
   Module._load = originalLoad;
 }
@@ -128,7 +131,34 @@ for (const turns of [32, 128, 256]) {
     result => assert.deepEqual(result, expected));
 }
 
-const sourceHashes = Object.fromEntries(['metadata/openrouterFallback.js', 'relay/openai.js', 'copilot/helpers.js', 'copilot/claudePrefix.js'].map(file =>
+const { LanguageModelChatMessage, LanguageModelDataPart, LanguageModelToolCallPart, LanguageModelThinkingPart } = mock.exports;
+const image = Buffer.alloc(4 * 1024 * 1024, 42);
+const imageMessages = [LanguageModelChatMessage.User([new LanguageModelDataPart(image, 'image/png')])];
+measure('image-snapshot', { bytes: image.length }, () => canonical.snapshotChatRequest(imageMessages),
+  result => assert.deepEqual(Buffer.from(result.messages[0].content[0].base64, 'base64'), image));
+
+const input = { rows: Array.from({ length: 1024 }, (_, i) => ({ label: `row ${i}`, value: i, selected: true })) };
+const toolMessages = [LanguageModelChatMessage.Assistant([new LanguageModelToolCallPart('call', 'lookup', input)])];
+const inputJson = JSON.stringify(input);
+measure('tool-snapshot', { rows: input.rows.length }, () => canonical.snapshotChatRequest(toolMessages),
+  result => assert.equal(result.messages[0].content[0].inputJson, inputJson));
+
+const identity = 'a'.repeat(64);
+const history = Array.from({ length: 128 }, (_, i) => {
+  const call = new LanguageModelToolCallPart(`call_${i}`, 'lookup', { i, content: 'x'.repeat(4096) });
+  const saved = carrier.hostReplayMetadata({ weavenetProtocolReplay: {
+    version: 1, apiType: 'responses', identity, displayText: '',
+    responses: [{ type: 'function_call', call_id: call.callId, name: call.name, arguments: JSON.stringify(call.input) }],
+  } });
+  return LanguageModelChatMessage.Assistant([call, new LanguageModelThinkingPart('', saved.id, saved.metadata)]);
+});
+measure('responses-tool-history', { turns: history.length }, () => {
+  const snapshot = canonical.snapshotChatRequest(history);
+  return snapshot.messages.map(message => replay.matchingReplayStates(message, 'responses', identity));
+}, result => result.forEach((states, i) => assert.equal(states[0].responses[0].call_id, `call_${i}`)));
+
+const sourceHashes = Object.fromEntries(['metadata/openrouterFallback.js', 'relay/openai.js', 'copilot/helpers.js', 'copilot/claudePrefix.js',
+  'copilot/canonicalRequest.js', 'copilot/replayConversion.js', 'copilot/hostReplayCarrier.js'].map(file =>
   [file, createHash('sha256').update(fs.readFileSync(path.join(compiledRoot, file))).digest('hex')]));
 process.stdout.write(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch,
   cpu: os.cpus()[0]?.model, warmups: 2, compiledRoot, sourceHashes, cases }, null, 2) + '\n');

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { MAX_PROTOCOL_REPLAY_BYTES, PROTOCOL_REPLAY_METADATA_KEY } from '../relay/replayState';
-import { MAX_VISION_REPLAY_BYTES, VISION_REPLAY_METADATA_KEY } from '../relay/visionReplay';
+import { MAX_PROTOCOL_REPLAY_BYTES, PROTOCOL_REPLAY_METADATA_KEY, type ProtocolReplayState } from '../relay/replayState';
+import { MAX_VISION_REPLAY_BYTES, VISION_REPLAY_METADATA_KEY, type VisionReplayState } from '../relay/visionReplay';
 
 const PREFIX = 'weavenet-replay:v1:';
 const RESERVED_PREFIX = 'weavenet-replay:';
@@ -11,17 +11,29 @@ const MAX_ENCODED_LENGTH = PREFIX.length + 4 * Math.ceil(MAX_PAYLOAD_BYTES / 3);
 export function hostReplayMetadata(metadata: Readonly<Record<string, unknown>>): {
   id: string; metadata: Record<string, unknown>;
 } {
+  return { id: `weavenet-replay-${randomUUID()}`, metadata: { ...metadata, encrypted_content: encode(metadata) } };
+}
+
+function encode(metadata: Readonly<Record<string, unknown>>): string {
   const json = JSON.stringify({ version: 1, metadata });
   if (Buffer.byteLength(json, 'utf8') > MAX_PAYLOAD_BYTES) throw new Error('Host replay metadata exceeds the bounded response limit.');
-  return { id: `weavenet-replay-${randomUUID()}`, metadata: {
-    ...metadata, encrypted_content: PREFIX + Buffer.from(json, 'utf8').toString('base64'),
-  } };
+  return PREFIX + Buffer.from(json, 'utf8').toString('base64');
 }
 
 /** Decoded fields still require the same strict, identity-bound snapshot validation as ordinary metadata. */
-export function decodeHostReplayMetadata(value: unknown): Record<string, unknown> | undefined {
+export function decodeHostReplayMetadata(
+  value: unknown,
+  protocol?: ProtocolReplayState,
+  vision?: VisionReplayState,
+): Record<string, unknown> | undefined {
   if (typeof value !== 'string' || !value.startsWith(RESERVED_PREFIX)) return undefined;
   if (!value.startsWith(PREFIX) || value.length > MAX_ENCODED_LENGTH) throw new Error('Invalid host replay envelope.');
+  // Native chat can retain both copies. Reuse only a validated snapshot with
+  // exactly the same wire bytes. The Agent Host may retain the envelope alone.
+  if (protocol || vision) {
+    const known = protocol ? { [PROTOCOL_REPLAY_METADATA_KEY]: protocol } : { [VISION_REPLAY_METADATA_KEY]: vision };
+    if (value === encode(known)) return known;
+  }
   const encoded = value.slice(PREFIX.length);
   if (!encoded || encoded.length % 4 !== 0) throw new Error('Invalid host replay envelope.');
   const bytes = Buffer.from(encoded, 'base64');

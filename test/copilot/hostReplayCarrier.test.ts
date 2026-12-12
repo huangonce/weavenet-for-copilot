@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { LanguageModelThinkingPart } from '../support/vscode.mock';
 import { hostReplayMetadata, decodeHostReplayMetadata } from '../../src/copilot/hostReplayCarrier';
@@ -16,6 +16,29 @@ function snapshot(metadata: Record<string, unknown>) {
 }
 
 describe('Agent Host opaque replay carrier', () => {
+  it('reuses matching verified metadata while accepting an equivalent legacy envelope', () => {
+    const direct = { [PROTOCOL_REPLAY_METADATA_KEY]: protocol };
+    const carrier = hostReplayMetadata(direct);
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const history = snapshot(carrier.metadata);
+      expect(parse).not.toHaveBeenCalled();
+      expect(history.messages[0].content[1]).toMatchObject({ protocolReplay: protocol });
+    } finally {
+      parse.mockRestore();
+    }
+    const legacy = Buffer.from(JSON.stringify({ version: 1, metadata: direct }, null, 2));
+    expect(snapshot({ ...direct, encrypted_content: `weavenet-replay:v1:${legacy.toString('base64')}` })
+      .messages[0].content[1]).toMatchObject({ protocolReplay: protocol });
+  });
+
+  it('rejects accessor-backed protocol metadata without running the accessor', () => {
+    const getter = vi.fn(() => protocol);
+    const metadata = Object.defineProperty({}, PROTOCOL_REPLAY_METADATA_KEY, { get: getter });
+    expect(() => snapshot(metadata)).toThrow('direct data property');
+    expect(getter).not.toHaveBeenCalled();
+  });
+
   it('restores protocol state when the bridge only retains encrypted_content', () => {
     const carrier = hostReplayMetadata({ [PROTOCOL_REPLAY_METADATA_KEY]: protocol });
     const history = snapshot({ encrypted_content: carrier.metadata.encrypted_content });
