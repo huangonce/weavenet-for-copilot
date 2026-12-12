@@ -20,6 +20,7 @@ vi.mock('vscode', async () => {
 
 import * as vscode from 'vscode';
 import { getConfig } from '../../src/config/config';
+import { cacheRouteId } from '../../src/copilot/catalogIdentity';
 import { provideClaudeResponse } from '../../src/copilot/claudeResponse';
 import { provideOpenAIResponse, provideResponsesResponse } from '../../src/copilot/openaiResponse';
 import { hasProtocolReplayCarrier, warnProtocolReplayUnavailable } from '../../src/copilot/protocolState';
@@ -66,6 +67,7 @@ function requestContext(apiType: 'messages' | 'chat-completions') {
     progress: { report: vi.fn() } as unknown as vscode.Progress<vscode.LanguageModelResponsePart>,
     token: new vscode.CancellationTokenSource().token,
     apiKey: 'test-key',
+    cacheRouteId: cacheRouteId(config, routedModel.pickerId, apiType, 'test-key', Buffer.alloc(32)),
     protocolIdentity: IDENTITY,
     debug: () => undefined,
   };

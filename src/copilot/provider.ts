@@ -1,10 +1,9 @@
 import * as vscode from 'vscode';
-import { createHash } from 'node:crypto';
-import { catalogArtifactRevision, replayIdentity } from './catalogIdentity';
+import { createHash, randomBytes } from 'node:crypto';
+import { cacheRouteId, connectionRoutingIdentity, legacyReplayIdentity, replayIdentity } from './catalogIdentity';
 import { upgradeReplayIdentity } from './replayConversion';
 import { AuthManager } from '../auth/auth';
 import { RelayClient } from '../relay/client';
-import { canonicalRelayHeaders } from '../relay/headers';
 import { stableJsonValue } from '../json';
 import { getConfig, getProfileConfiguration } from '../config/config';
 import type { ApiType, ConnectionProfile } from '../config/config';
@@ -48,6 +47,8 @@ import {
 import type { VisionDescriptionCacheWrite } from './visionProxy';
 import { estimateCanonicalTextTokens, reservedVisionDescriptionTokens } from './visionBudget';
 import { collectVisionReplayEntries, createVisionReplayPart } from './visionReplay';
+
+const statisticsSalt = randomBytes(32);
 
 export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
   private readonly changeEmitter = new vscode.EventEmitter<void>();
@@ -313,9 +314,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
       throw vscode.LanguageModelError.NoPermissions(t('The API key for “{0}” is not configured.', currentProfile.name));
     }
     const pepper = await this.auth.getCatalogArtifactPepper();
-    const artifactIdentity = catalogArtifactRevision(config, apiKey, pepper);
-    const legacyIdentity = createHash('sha256').update(JSON.stringify({ artifactIdentity,
-      model: routedModel.upstreamId, apiType: routedModel.apiType })).digest('hex');
+    const legacyIdentity = legacyReplayIdentity(config, routedModel, apiKey, pepper);
     const protocolIdentity = replayIdentity(config, routedModel, apiKey, pepper);
     const messageSnapshot = upgradeReplayIdentity(originalSnapshot, legacyIdentity, protocolIdentity);
     this.assertModelConnectionCurrent(binding, credential, token);
@@ -389,6 +388,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
         token,
         apiKey,
         protocolIdentity,
+        cacheRouteId: cacheRouteId(config, model.id, routedModel.apiType, apiKey, statisticsSalt),
         debug: this.debug.bind(this),
       };
       this.assertModelConnectionCurrent(binding, credential, token);
@@ -467,7 +467,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     for (const runtime of this.runtimeManager.getRuntimes()) {
       const config = getConfig(runtime.profile);
       const source = { name: runtime.profile.name, host: safeHost(runtime.profile.baseUrl) };
-      const connectionRoute = [runtime.profile.id, runtime.profile.baseUrl, canonicalRelayHeaders(config.requestHeaders), runtime.credentialRevision];
+      const connectionRoute = connectionRoutingIdentity(config, runtime.credentialRevision);
       for (const model of runtime.models) {
         information.push([runtime.profile.id, toChatInformation(model, config, true, source)]);
         routes.push([connectionRoute,

@@ -6,13 +6,14 @@ import { t } from '../l10n';
 import { toLanguageModelError } from './connection';
 import { createRequestDiagnostics } from './requestDiagnostics';
 import { cacheStats } from './cacheStats';
+import type { CacheRouteId } from './catalogIdentity';
 import type { DebugLogger, RequestDiagnostics } from './requestDiagnostics';
 import { ResponsePartEmitter } from './responsePartEmitter';
 import type { CanonicalChatRequestSnapshot, CanonicalChatResponseOptions } from './canonicalRequest';
 import type { RoutedModel } from '../relay/types';
 
 interface ResponseLifecycleContext {
-  readonly apiKey?: string;
+  readonly cacheRouteId: CacheRouteId;
   readonly config: ExtensionConfig;
   readonly model: vscode.LanguageModelChatInformation;
   readonly progress: vscode.Progress<vscode.LanguageModelResponsePart>;
@@ -54,7 +55,7 @@ export async function runResponseLifecycle(
     output.flush();
     reportUsage();
     diagnostics.complete();
-    cacheStats.record(config, model, protocol, diagnostics.getCacheUsage(), context.apiKey);
+    cacheStats.record(context.cacheRouteId, config.profileName, model.name, protocol, diagnostics.getCacheUsage());
   } catch (error) {
     if (token.isCancellationRequested) {
       output.discard();

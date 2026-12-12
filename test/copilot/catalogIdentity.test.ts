@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import { getConfig } from '../../src/config/config';
 import type { ExtensionConfig } from '../../src/config/config';
-import { catalogArtifactRevision, hashCatalogIdentity, replayIdentity } from '../../src/copilot/catalogIdentity';
+import {
+  cacheRouteId, catalogArtifactRevision, connectionRoutingIdentity, credentialRevision, hashCatalogIdentity,
+  legacyReplayIdentity, replayIdentity,
+} from '../../src/copilot/catalogIdentity';
 import { fromConfiguredModel } from '../../src/relay/models';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -25,6 +28,32 @@ function configuration(): ExtensionConfig {
 }
 
 describe('catalog identity compatibility', () => {
+  it('preserves the exact 1.0.1 and 1.0.2 replay HMAC for all three APIs', () => {
+    const config = configuration();
+    for (const [apiType, format] of [
+      ['responses', [false, false, false, true]],
+      ['chat-completions', [false, false, false, false]],
+      ['messages', ['2023-06-01', null]],
+    ] as const) {
+      const model = fromConfiguredModel({ id: 'test', apiType });
+      const route = [ID, 'https://relay.example.test/v1', [['x-a', 'first'], ['x-z', 'last']], 'test', apiType, format];
+      const expected = createHmac('sha256', 'pepper').update('replay-v2\0').update(JSON.stringify(['key', route])).digest('hex');
+      expect(replayIdentity(config, model, 'key', 'pepper')).toBe(expected);
+    }
+  });
+
+  it('uses canonical routing, keeping statistics local and independent of catalog changes', () => {
+    const config = configuration();
+    const sameRoute = { ...config, baseUrl: 'https://RELAY.example.test:443/v1', requestHeaders: { 'x-a': 'first', 'x-z': 'last' }, models: [] };
+    const credential = credentialRevision('key', 'pepper');
+    expect(connectionRoutingIdentity(config, credential)).toBe(connectionRoutingIdentity(sameRoute, credential));
+    expect(connectionRoutingIdentity(config, credential)).not.toBe(connectionRoutingIdentity(config, credentialRevision('new', 'pepper')));
+    const salt = Buffer.alloc(32);
+    const id = cacheRouteId(config, 'picker', 'responses', 'key', salt);
+    expect(cacheRouteId(sameRoute, 'picker', 'responses', 'key', salt)).toBe(id);
+    expect(cacheRouteId(config, 'picker', 'responses', 'key', Buffer.alloc(32, 1))).not.toBe(id);
+    expect(cacheRouteId(config, 'other', 'responses', 'key', salt)).not.toBe(id);
+  });
   it('binds replay to the credential, route, model and wire format', () => {
     const config = configuration();
     const model = fromConfiguredModel({ id: 'test', apiType: 'responses' });
@@ -43,6 +72,10 @@ describe('catalog identity compatibility', () => {
     expect(hashCatalogIdentity(config)).toBe(createHash('sha256').update(serialized).digest('hex'));
     const persisted = catalogArtifactRevision(config, 'key', 'pepper');
     expect(persisted).toBe(createHmac('sha256', 'pepper').update('credential\0key\0catalog\0').update(serialized).digest('hex'));
+    const original = createHash('sha256').update(JSON.stringify({ artifactIdentity: persisted, model: 'shared', apiType: 'responses' })).digest('hex');
+    const model = fromConfiguredModel({ id: 'shared', apiType: 'responses' });
+    expect(legacyReplayIdentity(config, model, 'key', 'pepper')).toBe(original);
+    expect(legacyReplayIdentity(config, model, 'changed', 'pepper')).not.toBe(original);
     expect(catalogArtifactRevision(config, 'other-key', 'pepper')).not.toBe(persisted);
   });
 

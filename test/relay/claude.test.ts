@@ -221,6 +221,30 @@ describe('Claude tool completion integrity', () => {
         { ...start.content_block, input: { q: 'docs' } }, second.content_block,
       ]);
     });
+
+    it('parses each tool input once and retains indexed positions across out-of-order completion', async () => {
+      const onClaudeAssistantContent = vi.fn();
+      const cb = { ...callbacks(), onClaudeAssistantContent: replay ? onClaudeAssistantContent : undefined };
+      const second = { ...start, index: 2, content_block: { ...start.content_block, id: 'call_2', input: { stale: true } } };
+      const middle = { type: 'text', text: 'between tools' };
+      const firstArgs = '{"a":{"x":1}}';
+      const secondArgs = '{"b":[2,3]}';
+      const stream = response([
+        start, { ...textStart, content_block: middle }, secondStop, second,
+        delta('{"a":'), { ...delta('{"b":'), index: 2 }, { ...delta('[2,3]}'), index: 2 }, { ...stop, index: 2 },
+        delta('{"x":1}}'), stop, reason('tool_use'), { type: 'message_stop' },
+      ]);
+      const parse = vi.spyOn(JSON, 'parse');
+      await processClaudeStream(stream, cb, 1_000);
+      const inputs = parse.mock.calls.map(([value]) => value);
+      parse.mockRestore();
+      for (const args of [firstArgs, secondArgs]) expect(inputs.filter(value => value === args)).toHaveLength(1);
+      expect(cb.onToolCall.mock.calls.map(([call]) => [call.id, call.function.arguments]))
+        .toEqual([['call_1', firstArgs], ['call_2', secondArgs]]);
+      if (replay) expect(onClaudeAssistantContent).toHaveBeenCalledExactlyOnceWith([
+        { ...start.content_block, input: { a: { x: 1 } } }, middle, { ...second.content_block, input: { b: [2, 3] } },
+      ]);
+    });
   });
 
   it.each(['message_stop', '[DONE]'])('requires an explicit tool_use stop reason before %s publishes tools', async terminal => {

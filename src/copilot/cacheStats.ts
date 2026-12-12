@@ -1,10 +1,6 @@
-import { createHmac, randomBytes } from 'node:crypto';
-import type * as vscode from 'vscode';
-import type { ExtensionConfig } from '../config/config';
+import type { CacheRouteId } from './catalogIdentity';
 import type { RelayProtocol } from '../relay/types';
 import { t } from '../l10n';
-import { canonicalRelayHeaders } from '../relay/headers';
-import { normalizeRelayBaseUrl } from '../relay/url';
 
 const MAX_GROUPS = 128;
 
@@ -33,28 +29,23 @@ interface Group {
 
 /** No request bodies, credentials, URLs or per-request history are retained. */
 export class CacheStats {
-  private readonly groups = new Map<string, Group>();
-  private readonly key = randomBytes(32);
+  private readonly groups = new Map<CacheRouteId, Group>();
   private nextRoute = 1;
 
   record(
-    config: Pick<ExtensionConfig, 'profileId' | 'profileName'> & Partial<Pick<ExtensionConfig, 'baseUrl' | 'requestHeaders'>>,
-    model: Pick<vscode.LanguageModelChatInformation, 'id' | 'name'>,
+    id: CacheRouteId,
+    connectionName: string | undefined,
+    modelName: string,
     protocol: RelayProtocol,
     { inputTotal, cacheRead, cacheWrite }: CacheUsage,
-    credential?: string,
   ): void {
-    const endpoint = config.baseUrl && normalizeRelayBaseUrl(config.baseUrl);
-    const id = createHmac('sha256', this.key).update(JSON.stringify([
-      config.profileId, endpoint, canonicalRelayHeaders(config.requestHeaders ?? {}), credential, model.id, protocol,
-    ])).digest('hex');
     const group = this.groups.get(id) ?? {
       route: this.nextRoute++,
       connection: '', model: '', protocol, requests: 0, reportedReads: 0, reportedReadTokens: 0, hits: 0,
       paired: 0, input: 0, hitInput: 0, read: 0, reportedWrites: 0, written: 0,
     };
-    group.connection = displayName(config.profileName);
-    group.model = displayName(model.name);
+    group.connection = displayName(connectionName);
+    group.model = displayName(modelName);
     group.requests++;
     if (cacheWrite !== undefined) {
       group.reportedWrites++;

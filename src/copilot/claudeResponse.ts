@@ -10,8 +10,8 @@ import { resolveClaudeRequestCapabilities } from './requestCapabilities';
 import type { DebugLogger } from './requestDiagnostics';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
-import { hasProtocolReplayCarrier, prepareProtocolTools, reconcileProtocolText, reportProtocolReplay, warnProtocolReplayUnavailable } from './protocolState';
-import type { ClaudeContentBlock, ToolCall } from '../relay/types';
+import { hasProtocolReplayCarrier, publishProtocolTurn, reconcileProtocolText, warnProtocolReplayUnavailable } from './protocolState';
+import type { ClaudeContentBlock } from '../relay/types';
 import { runResponseLifecycle } from './responseLifecycle';
 
 import type { ProtocolResponseContext } from './responseLifecycle';
@@ -125,12 +125,10 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
     const savedBlocks = replyContent;
     const replay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'messages', displayText: replyText, claude: savedBlocks, claudePrefix: signedPrefix };
     replyText = reconcileProtocolText(output, replyText, replayDisplayText(replay));
-    const calls: ToolCall[] = (stopReason === 'tool_use' ? replyContent : []).flatMap((block) => block.type === 'tool_use' ? [{
-      id: block.id, type: 'function' as const, function: { name: block.name, arguments: JSON.stringify(block.input) },
-    }] : []);
-    const parts = prepareProtocolTools(calls);
-    if (replayAvailable && options.includeEncryptedThinking !== false) reportProtocolReplay(output, { ...replay, displayText: replyText });
-    for (const part of parts) { if (token.isCancellationRequested) throw new vscode.CancellationError(); output.report(part); }
+    if (stopReason !== 'tool_use' && replyContent.some(block => block.type === 'tool_use')) {
+      throw new vscode.LanguageModelError('Claude tool calls require a tool_use stop reason.');
+    }
+    publishProtocolTurn(output, token, { ...replay, displayText: replyText }, replayAvailable && options.includeEncryptedThinking !== false);
   });
 }
 

@@ -1,12 +1,16 @@
-import type { ClaudeContentBlock, ClaudeStreamEvent } from './types';
+import type { ClaudeContentBlock, ClaudeStreamEvent, ToolCall } from './types';
 import { cloneReplayState, MAX_PROTOCOL_REPLAY_ITEMS, ReplayBudget } from './replayState';
-import { createRelayStreamError } from './errors';
+
+export interface CompletedClaudeTool {
+  readonly index: number;
+  readonly call: ToolCall;
+  readonly input: object;
+}
 
 /** Rebuild output blocks at their original indices, independently of display deltas. */
 export class ClaudeReplayCollector {
   private readonly blocks = new Map<number, NonNullable<ClaudeStreamEvent['content_block']>>();
   private readonly stopped = new Set<number>();
-  private readonly toolJson = new Map<number, string>();
   private readonly budget = new ReplayBudget();
 
   consume(event: ClaudeStreamEvent): void {
@@ -15,9 +19,13 @@ export class ClaudeReplayCollector {
     if (event.type === 'content_block_start' && event.content_block) {
       if (this.blocks.has(index)) throw new Error('Claude repeated a content block index.');
       if (this.blocks.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Claude returned too many content blocks.');
+      if (event.content_block.type === 'tool_use') {
+        // Reserve the original position. The parser owns all tool payloads.
+        this.blocks.set(index, { type: 'tool_use' });
+        return;
+      }
       const block = cloneReplayState(event.content_block);
-      if (block.type === 'tool_use' && block.input === undefined) block.input = {};
-      if (!['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(block.type ?? '')) {
+      if (!['text', 'thinking', 'redacted_thinking'].includes(block.type ?? '')) {
         throw new Error('Claude returned an unsupported content block for replay.');
       }
       this.budget.reserveJson(block);
@@ -28,9 +36,6 @@ export class ClaudeReplayCollector {
       if (this.stopped.has(index)) throw new Error('Claude sent content after a block ended.');
       const delta = event.delta;
       let block = this.blocks.get(index);
-      if (delta.type === 'input_json_delta' && (event.index === undefined || block?.type !== 'tool_use' || typeof delta.partial_json !== 'string')) {
-        throw createRelayStreamError('Claude', 'invalid tool input delta or missing open tool block');
-      }
       if (!block && (delta.type === 'text_delta' || delta.type === 'thinking_delta' || delta.type === 'signature_delta')) {
         if (this.blocks.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Claude returned too many content blocks.');
         block = delta.type === 'text_delta' ? { type: 'text', text: '' } : { type: 'thinking', thinking: '', signature: '' };
@@ -46,21 +51,18 @@ export class ClaudeReplayCollector {
       } else if (delta.type === 'signature_delta' && delta.signature !== undefined) {
         this.budget.reserve(delta.signature);
         block.signature = (block.signature ?? '') + delta.signature;
-      } else if (delta.type === 'input_json_delta' && delta.partial_json !== undefined) {
-        this.budget.reserve(delta.partial_json);
-        this.toolJson.set(index, (this.toolJson.get(index) ?? '') + delta.partial_json);
       }
     }
     if (event.type === 'content_block_stop') this.stopped.add(index);
   }
 
-  finish(discardIncomplete = false): ClaudeContentBlock[] {
+  finish(calls: readonly CompletedClaudeTool[], discardIncomplete: boolean): ClaudeContentBlock[] {
     const result: ClaudeContentBlock[] = [];
+    let nextCall = 0;
     for (const [index, block] of [...this.blocks].sort(([a], [b]) => a - b)) {
       // Truncation may leave both unsigned thinking and partial tool JSON.
       // Preserve visible text without interpreting incomplete protocol state.
       if (discardIncomplete && block.type !== 'text') continue;
-      this.finalizeTool(index);
       if (block.type === 'thinking') {
         if (typeof block.thinking !== 'string' || typeof block.signature !== 'string' || !block.signature) {
           throw new Error('Claude thinking ended without its signature; the response cannot be replayed safely.');
@@ -73,25 +75,15 @@ export class ClaudeReplayCollector {
         if (typeof block.text !== 'string') throw new Error('Claude returned invalid text content.');
         result.push({ type: 'text', text: block.text });
       } else if (block.type === 'tool_use') {
-        if (!this.stopped.has(index) || !block.id || !block.name || !block.input || typeof block.input !== 'object' || Array.isArray(block.input)) {
+        const completed = calls[nextCall++];
+        if (completed?.index !== index) {
           throw new Error('Claude returned an invalid tool block.');
         }
-        result.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input });
+        const { call, input } = completed;
+        result.push({ type: 'tool_use', id: call.id, name: call.function.name, input });
       }
     }
+    if (nextCall !== calls.length) throw new Error('Claude returned an invalid tool block.');
     return cloneReplayState(result);
-  }
-
-  private finalizeTool(index: number): void {
-    const text = this.toolJson.get(index);
-    if (text === undefined) return;
-    this.toolJson.delete(index);
-    // Empty deltas leave the input from content_block_start authoritative.
-    if (!text.trim()) return;
-    const block = this.blocks.get(index);
-    if (block?.type === 'tool_use') {
-      try { block.input = JSON.parse(text); }
-      catch { throw createRelayStreamError('Claude', 'received invalid tool call arguments'); }
-    }
   }
 }

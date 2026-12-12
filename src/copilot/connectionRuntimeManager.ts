@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-import { createHmac } from 'node:crypto';
 import type { AuthManager } from '../auth/auth';
 import { getConfig, getProfileConfiguration } from '../config/config';
 import type { ConnectionProfile, ExtensionConfig } from '../config/config';
@@ -16,7 +15,7 @@ import { currentProfileFingerprint, diagnosticsOptions } from './connectionDiagn
 import type { ConnectionDiagnosticsStore } from './connectionDiagnosticsStore';
 import type { ModelCatalogService } from './modelCatalogService';
 import type { RoutedModel } from '../relay/types';
-import { catalogArtifactRevision, catalogRevision } from './catalogIdentity';
+import { catalogArtifactRevision, catalogRevision, credentialRevision } from './catalogIdentity';
 import { formatLogError } from './requestDiagnostics';
 
 export { catalogRevision } from './catalogIdentity';
@@ -498,10 +497,6 @@ export class ConnectionRuntimeManager {
 export function isCancellationError(error: unknown): boolean {
   return error instanceof vscode.CancellationError
     || (error instanceof Error && (error.name === 'CancellationError' || error.name === 'AbortError'));
-}
-
-function credentialRevision(apiKey: string, pepper: string): string {
-  return createHmac('sha256', pepper).update('runtime-credential\0').update(apiKey).digest('hex');
 }
 
 export function waitForRefresh(task: Promise<void>, token?: vscode.CancellationToken): Promise<void> {

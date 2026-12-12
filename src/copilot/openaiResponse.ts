@@ -13,14 +13,13 @@ import {
   convertResponsesTools,
   convertTools,
 } from './convert';
-import { parseToolArguments } from './helpers';
 import { resolveDeveloperRole, resolveOpenAIRequestCapabilities } from './requestCapabilities';
 import type { DebugLogger } from './requestDiagnostics';
 import { formatResponsesMetadata, ResponsesCacheBaselines, ResponsesCacheDiagnostics } from './responsesCacheDiagnostics';
 import { resolveCacheCapabilities } from './modelCapabilities';
 import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
 import type { ProtocolReplayState } from '../relay/replayState';
-import { hasProtocolReplayCarrier, prepareProtocolTools, reconcileProtocolText, reportProtocolReplay, warnProtocolReplayUnavailable } from './protocolState';
+import { hasProtocolReplayCarrier, publishProtocolTurn, reconcileProtocolText, warnProtocolReplayUnavailable } from './protocolState';
 import type { ResponsesOutputItem, ToolCall } from '../relay/types';
 import { runResponseLifecycle } from './responseLifecycle';
 
@@ -47,8 +46,6 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
   const replayReasoningContent = routedModel.openai?.replayReasoningContent === true;
   const replayAvailable = hasProtocolReplayCarrier();
   if (!replayAvailable) warnProtocolReplayUnavailable('OpenAI');
-  // Buffering a replay payload needs the host carrier. Without it, tool calls
-  // must be published immediately instead of waiting for an impossible replay.
   const bufferForReplay = replayReasoningContent && replayAvailable && options.includeEncryptedThinking !== false;
   const convertedMessages = convertMessages(
     messages,
@@ -116,10 +113,9 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
           output.text(text);
         },
         onToolCall: (toolCall) => {
-          const argumentsValue = parseToolArguments(toolCall.function.arguments);
           diagnostics.onToolCall();
-          if (bufferForReplay) { replayBudget.reserveJson(toolCall); pendingTools.push(cloneReplayState(toolCall)); }
-          else output.report(new vscode.LanguageModelToolCallPart(toolCall.id, toolCall.function.name, argumentsValue));
+          replayBudget.reserveJson(toolCall);
+          pendingTools.push(cloneReplayState(toolCall));
         },
       }, token, routedModel.openai?.clientRequestId === true);
     } catch (error) {
@@ -128,13 +124,11 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
     if (token.isCancellationRequested) throw new vscode.CancellationError();
     const truncated = truncationError();
     if (truncated) throw truncated;
-    if (bufferForReplay) {
-      const parts = prepareProtocolTools(pendingTools);
-      reportProtocolReplay(output, { version: 1, identity: context.protocolIdentity, apiType: 'chat-completions', displayText: replyText,
-        chat: { role: 'assistant', content: replyText, reasoning_content: replyReasoning,
-          ...(pendingTools.length ? { tool_calls: pendingTools } : {}) } });
-      for (const part of parts) { if (token.isCancellationRequested) throw new vscode.CancellationError(); output.report(part); }
-    }
+    publishProtocolTurn(output, token, {
+      version: 1, identity: context.protocolIdentity, apiType: 'chat-completions', displayText: replyText,
+      chat: { role: 'assistant', content: replyText, reasoning_content: replyReasoning,
+        ...(pendingTools.length ? { tool_calls: pendingTools } : {}) },
+    }, bufferForReplay);
   });
 }
 
@@ -261,14 +255,9 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
     const savedItems = outputItems;
     const replay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'responses', displayText: replyText, responses: savedItems };
     replyText = reconcileProtocolText(output, replyText, replayDisplayText(replay));
-    const calls = outputItems.flatMap((item): ToolCall[] => item.type === 'function_call' ? [{
-      id: item.call_id ?? '', type: 'function', function: { name: item.name, arguments: item.arguments },
-    }] : []);
-    const parts = prepareProtocolTools(calls);
-    if (replayAvailable && options.includeEncryptedThinking !== false) {
-      reportProtocolReplay(output, { ...replay, displayText: replyText, ...(baseline ? { cacheBaseline: baseline.reference } : {}) });
-    }
-    for (const part of parts) { if (token.isCancellationRequested) throw new vscode.CancellationError(); output.report(part); }
+    publishProtocolTurn(output, token, {
+      ...replay, displayText: replyText, ...(baseline ? { cacheBaseline: baseline.reference } : {}),
+    }, replayAvailable && options.includeEncryptedThinking !== false);
   });
   if (!token.isCancellationRequested) baseline?.commit();
 }

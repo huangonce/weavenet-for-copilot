@@ -5,6 +5,7 @@ import { getConfig } from '../../src/config/config';
 import type { ApiType, ConfiguredModel } from '../../src/config/config';
 import { snapshotChatRequest, snapshotChatResponseOptions } from '../../src/copilot/canonicalRequest';
 import { fromConfiguredModel, toChatInformation } from '../../src/relay/models';
+import { cacheRouteId } from '../../src/copilot/catalogIdentity';
 
 export const protocolTestProfile = Object.freeze({
   id: '11111111-1111-4111-8111-111111111111', name: 'Test', baseUrl: 'https://relay.example.test/v1',
@@ -22,6 +23,7 @@ export function createProtocolContext(
     progress: { report(part: vscode.LanguageModelResponsePart) { parts.push(part); } }, parts,
     token: { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as vscode.CancellationToken,
     apiKey: 'synthetic', protocolIdentity: 'a'.repeat(64), debug: vi.fn(),
+    cacheRouteId: cacheRouteId(config, routedModel.pickerId, apiType, 'synthetic', Buffer.alloc(32)),
   };
 }
 

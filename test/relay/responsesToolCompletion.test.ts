@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { processResponsesFullResponse, processResponsesStream } from '../../src/relay/openaiResponses';
+import { processResponsesFullResponse, processResponsesSseLine, processResponsesStream } from '../../src/relay/openaiResponses';
 import type { ResponsesOutputItemFunctionCall, ResponsesStreamEvent, StreamCallbacks } from '../../src/relay/types';
 
 const item: ResponsesOutputItemFunctionCall = {
@@ -24,6 +24,81 @@ function fixture(events: ResponsesStreamEvent[]) {
 }
 
 describe('Responses function-call completion', () => {
+  it('publishes exactly once when the line parser is given repeated terminal events', () => {
+    const { callbacks } = fixture([]);
+    const state = { parts: 0, started: false };
+    const line = `data: ${JSON.stringify(completed)}`;
+    expect(processResponsesSseLine(line, new Map(), callbacks, state)).toBe(true);
+    expect(processResponsesSseLine(line, new Map(), callbacks, state)).toBe(true);
+    expect(callbacks.onResponsesOutputItems).toHaveBeenCalledOnce();
+    expect(callbacks.onToolCall).toHaveBeenCalledOnce();
+  });
+
+  it('reports a protocol error for a function missing its name', async () => {
+    const { callbacks } = fixture([]);
+    const response = new Response(JSON.stringify({ output: [{ ...item, name: undefined }] }));
+    await expect(processResponsesFullResponse(response, callbacks)).rejects.toThrow('incomplete function call');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it('correlates parallel item-id-only argument events and replays exactly the ordered tool batch', async () => {
+    const second = { ...item, id: 'fc_2', call_id: 'call_2', arguments: '{"q":"parallel"}' };
+    const { callbacks, result } = fixture([
+      { type: 'response.function_call_arguments.delta', output_index: 1, item_id: second.id, delta: '{"q":' },
+      added,
+      { type: 'response.output_item.added', output_index: 1, item: { ...second, arguments: '', status: 'in_progress' } },
+      { type: 'response.function_call_arguments.delta', item_id: second.id, delta: '"parallel"}' },
+      { type: 'response.function_call_arguments.done', item_id: second.id, arguments: '' },
+      { type: 'response.function_call_arguments.done', item_id: item.id, arguments: item.arguments },
+      { type: 'response.completed' },
+    ]);
+    await expect(result()).resolves.toMatchObject({ parts: 2, termination: 'completed' });
+    const expected = [item, second].map(call => ({ ...call, status: 'completed' }));
+    expect(callbacks.onResponsesOutputItems).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(callbacks.onToolCall.mock.calls.map(([call]) => call)).toEqual(expected.map(call => ({
+      type: 'function', id: call.call_id, function: { name: call.name, arguments: call.arguments },
+    })));
+  });
+
+  it.each([
+    { arguments: '{' }, { arguments: '[]' }, { arguments: 'null' }, { name: ' ' }, { call_id: '' },
+    { call_id: item.call_id }, { id: item.id },
+  ])('checks the whole JSON and SSE tool batch before either callback: %j', async invalid => {
+    const payload = { status: 'completed' as const, output: [item, { ...item, id: 'fc_2', call_id: 'call_2', ...invalid }] };
+    const { callbacks, result } = fixture([{ type: 'response.completed', response: payload }]);
+    await expect(result()).rejects.toThrow();
+    await expect(processResponsesFullResponse(new Response(JSON.stringify(payload)), callbacks)).rejects.toThrow();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it('bounds argument chunks that arrive before item.added', async () => {
+    const delta = 'x'.repeat(128 * 1024);
+    const { callbacks, result } = fixture(Array.from({ length: 32 }, () => ({
+      type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_early', delta,
+    })));
+    await expect(result()).rejects.toThrow('bounded response limit');
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it('rejects a late argument delta after a finalized call before either callback', async () => {
+    const { callbacks, result } = fixture([added, argumentsDone(), {
+      type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: ' ',
+    }, completed]);
+    await expect(result()).rejects.toThrow('late function arguments');
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it('rejects a nonempty terminal snapshot which drops a previously complete tool', async () => {
+    const { callbacks, result } = fixture([itemDone(), { ...itemDone({ id: 'fc_2', call_id: 'call_2' }), output_index: 1 }, completed]);
+    await expect(result()).rejects.toThrow('omitted a function call');
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'completed'] as const)('rejects SSE completion with incomplete_details and status %s', async status => {
     const { callbacks, result } = fixture([itemDone(), { type: 'response.completed', response: {
       status, incomplete_details: { reason: 'max_output_tokens' }, output: [item],

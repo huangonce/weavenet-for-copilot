@@ -29,7 +29,7 @@ export function warnProtocolReplayUnavailable(protocol: 'OpenAI' | 'Responses' |
   }
 }
 
-export function prepareProtocolTools(calls: readonly ToolCall[]): vscode.LanguageModelToolCallPart[] {
+function prepareProtocolTools(calls: readonly ToolCall[]): vscode.LanguageModelToolCallPart[] {
   const ids = new Set<string>();
   for (const call of calls) {
     if (!call.id || ids.has(call.id)) throw new vscode.LanguageModelError('Protocol tool call IDs must be non-empty and unique.');
@@ -47,11 +47,35 @@ export function reconcileProtocolText(output: ResponsePartEmitter, displayed: st
   return actual;
 }
 
-export function reportProtocolReplay(output: ResponsePartEmitter, state: ProtocolReplayState): void {
+function reportProtocolReplay(output: ResponsePartEmitter, state: ProtocolReplayState): void {
   if (replayDisplayText(state) !== state.displayText) throw new vscode.LanguageModelError('The Relay response text does not match its protocol replay payload. No tools were published.');
   const carrier = hostReplayMetadata({ [PROTOCOL_REPLAY_METADATA_KEY]: cloneReplayState(state) });
   const part = createThinkingPart('', carrier.id, carrier.metadata);
   if (!part) throw new vscode.LanguageModelError('This VS Code host cannot preserve protocol replay metadata.');
   snapshotChatRequest([{ role: vscode.LanguageModelChatMessageRole.Assistant, content: [part], name: undefined }]);
   output.report(part);
+}
+
+/** Validate the entire batch before making any individual tool visible to the host. */
+export function publishProtocolTurn(
+  output: ResponsePartEmitter,
+  token: vscode.CancellationToken,
+  state: ProtocolReplayState,
+  includeReplay: boolean,
+): void {
+  if (token.isCancellationRequested) throw new vscode.CancellationError();
+  const calls: readonly ToolCall[] = state.chat?.tool_calls
+    ?? state.responses?.flatMap((item): ToolCall[] => item.type === 'function_call' ? [{
+      id: item.call_id ?? '', type: 'function', function: { name: item.name, arguments: item.arguments },
+    }] : [])
+    ?? state.claude?.flatMap((block): ToolCall[] => block.type === 'tool_use' ? [{
+      id: block.id, type: 'function', function: { name: block.name, arguments: JSON.stringify(block.input) },
+    }] : [])
+    ?? [];
+  const parts = prepareProtocolTools(calls);
+  if (includeReplay) reportProtocolReplay(output, state);
+  for (const part of parts) {
+    if (token.isCancellationRequested) throw new vscode.CancellationError();
+    output.report(part);
+  }
 }

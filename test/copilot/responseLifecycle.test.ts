@@ -8,6 +8,7 @@ import { provideOpenAIResponse, provideResponsesResponse } from '../../src/copil
 import type { DebugLogger } from '../../src/copilot/requestDiagnostics';
 import { runResponseLifecycle } from '../../src/copilot/responseLifecycle';
 import { cacheStats } from '../../src/copilot/cacheStats';
+import { cacheRouteId } from '../../src/copilot/catalogIdentity';
 import { RelayClient } from '../../src/relay/client';
 import { RelayRequestError } from '../../src/relay/errors';
 import { fromConfiguredModel, toChatInformation } from '../../src/relay/models';
@@ -58,6 +59,18 @@ it('does not retry a rejected usage report or record a successful request', asyn
 });
 
 describe.each(variants)('$apiType response lifecycle', ({ apiType, protocol, method, provide }) => {
+  it.each(['failed', 'cancelled'])('withholds the complete batch with replay disabled when %s', async outcome => {
+    const current = context(apiType);
+    current.options = { ...current.options, includeEncryptedThinking: false };
+    vi.spyOn(RelayClient.prototype, method).mockImplementation(async (_request: unknown, callbacks: StreamCallbacks) => {
+      emitPendingResponse(callbacks);
+      if (outcome === 'failed') throw new Error('late failure');
+      current.source.cancel();
+    });
+    await expect(provide(current)).rejects.toThrow();
+    expect(current.parts.some(part => part instanceof vscode.LanguageModelToolCallPart)).toBe(false);
+  });
+
   it.each(['completed', 'failed', 'cancelled'] as const)('includes cumulative usage once when %s', async outcome => {
     const current = context(apiType);
     const stats = vi.spyOn(cacheStats, 'record');
@@ -80,8 +93,9 @@ describe.each(variants)('$apiType response lifecycle', ({ apiType, protocol, met
     if (outcome === 'completed') await provide(current);
     else await expect(provide(current)).rejects.toBeInstanceOf(Error);
     if (outcome === 'completed') {
-      expect(stats).toHaveBeenCalledExactlyOnceWith(current.config, current.model, protocol,
-        { inputTotal: 120, cacheRead: 60, cacheWrite: 20 }, current.apiKey);
+      expect(stats).toHaveBeenCalledExactlyOnceWith(current.cacheRouteId, current.config.profileName, current.model.name, protocol,
+        { inputTotal: 120, cacheRead: 60, cacheWrite: 20 });
+      expect(JSON.stringify(stats.mock.calls)).not.toMatch(/test-key|relay\.example\.test/);
     } else expect(stats).not.toHaveBeenCalled();
     const usageParts = current.parts.filter((part): part is vscode.LanguageModelDataPart =>
       part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage');
@@ -226,6 +240,7 @@ function context(apiType: ApiType) {
       tools: [{ name: 'search', description: 'Search documents', inputSchema: { type: 'object' } }] }),
     progress: { report(part: vscode.LanguageModelResponsePart) { parts.push(part); } },
     token: source.token, apiKey: 'test-key', protocolIdentity: 'a'.repeat(64), debug: vi.fn<DebugLogger>(), parts, source,
+    cacheRouteId: cacheRouteId(config, routedModel.pickerId, apiType, 'test-key', Buffer.alloc(32)),
   };
 }
 

@@ -1,4 +1,6 @@
-import type { ResponsesMessageOutputContentPart, ResponsesOutputItem, ResponsesOutputItemMessage, ResponsesStreamEvent } from './types';
+import { stableJsonValue } from '../json';
+import { createRelayStreamError } from './errors';
+import type { ResponsesMessageOutputContentPart, ResponsesOutputItem, ResponsesOutputItemFunctionCall, ResponsesOutputItemMessage, ResponsesStreamEvent } from './types';
 import { cloneReplayState, MAX_PROTOCOL_REPLAY_ITEMS, ReplayBudget } from './replayState';
 
 /** Retains message boundaries and phase even when only added+delta events carry them. */
@@ -7,6 +9,7 @@ export class ResponsesReplayCollector {
   private readonly indices = new Map<string, number>();
   private readonly sizes = new Map<number, number>();
   private readonly completedMessageParts = new Map<number, Set<number>>();
+  private readonly functionPhases = new Map<number, 'pending' | 'final' | 'incomplete'>();
   private readonly budget = new ReplayBudget();
   private nextIndex = 0;
 
@@ -18,7 +21,8 @@ export class ResponsesReplayCollector {
     if ((event.type === 'response.output_item.added' || event.type === 'response.output_item.done') && event.item) {
       const existing = event.type === 'response.output_item.done' && event.output_index === undefined && !event.item.id
         ? [...this.items].filter(([, item]) => item.type === event.item!.type) : [];
-      return this.put(event.item, event.output_index ?? (existing.length === 1 ? existing[0][0] : undefined));
+      return this.put(event.item, event.output_index ?? (existing.length === 1 ? existing[0][0] : undefined),
+        event.type === 'response.output_item.added');
     } else if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
       const index = this.index(event.output_index ?? (event.item_id ? undefined : 0), event.item_id);
       const prior = this.items.get(index);
@@ -66,30 +70,92 @@ export class ResponsesReplayCollector {
         parts[partIndex].text += delta;
       }
       return index;
-    } else if (event.type === 'response.function_call_arguments.done') {
-      const index = this.index(event.output_index, event.item_id);
-      const item = this.items.get(index);
-      if (item?.type === 'function_call' && event.arguments !== undefined) this.put({ ...item, arguments: event.arguments }, index);
-    } else if (event.type === 'response.function_call_arguments.delta') {
-      const index = this.index(event.output_index, event.item_id);
-      const item = this.items.get(index);
-      if (item?.type === 'function_call') {
-        const delta = event.delta ?? '';
-        this.budget.reserve(delta);
-        this.sizes.set(index, (this.sizes.get(index) ?? 0) + Buffer.byteLength(delta, 'utf8'));
-        item.arguments += delta;
-      }
+    } else if (event.type === 'response.function_call_arguments.done' || event.type === 'response.function_call_arguments.delta') {
+      this.consumeArguments(event);
     }
   }
 
-  finish(output?: readonly ResponsesOutputItem[], onItem?: (item: ResponsesOutputItem, index: number) => void): ResponsesOutputItem[] {
+  finish(
+    output?: readonly ResponsesOutputItem[],
+    termination: 'completed' | 'incomplete' = 'completed',
+    onItem?: (item: ResponsesOutputItem, index: number) => void,
+  ): ResponsesOutputItem[] {
     if (output?.length) {
       for (const [index, item] of output.entries()) this.put(item, index);
-      for (const index of this.items.keys()) if (index >= output.length) this.items.delete(index);
+      for (const [index, item] of this.items) {
+        if (index < output.length) continue;
+        if (termination === 'completed' && item.type === 'function_call') {
+          throw createRelayStreamError('Responses', 'terminal snapshot omitted a function call');
+        }
+        this.items.delete(index);
+      }
     }
-    const ordered = [...this.items].sort(([a], [b]) => a - b);
+    const ordered = [...this.items].filter(([, item]) => termination === 'completed' || item.type !== 'function_call')
+      .sort(([a], [b]) => a - b);
+    const seen = new Set<string>();
+    for (const [index, item] of ordered) {
+      if (item.type !== 'function_call') continue;
+      if (this.functionPhases.get(index) !== 'final' || !item.name?.trim() || !item.call_id?.trim() || !item.arguments.trim()) {
+        throw createRelayStreamError('Responses', 'received an incomplete function call');
+      }
+      if (seen.has(item.call_id)) throw createRelayStreamError('Responses', 'received duplicate function call IDs');
+      seen.add(item.call_id);
+      parseArguments(item.arguments);
+      if (item.status === 'in_progress') item.status = 'completed';
+    }
     if (onItem) for (const [index, item] of ordered) onItem(item, index);
     return cloneReplayState(ordered.map(([, item]) => item));
+  }
+
+  private consumeArguments(event: ResponsesStreamEvent): void {
+    const index = this.index(event.output_index ?? (event.item_id ? undefined : 0), event.item_id);
+    const done = event.type === 'response.function_call_arguments.done';
+    let item = this.items.get(index);
+    if (done || !item || (event.item_id && item.id !== event.item_id)) {
+      // Arguments can arrive before item.added. Give the placeholder the same
+      // index and memory budget as any ordinary function item.
+      this.put({ type: 'function_call', id: event.item_id, name: '', arguments: event.arguments ?? '',
+        status: done ? 'completed' : undefined }, index, !done);
+      if (done) return;
+      item = this.items.get(index);
+    }
+    if (item?.type !== 'function_call') throw createRelayStreamError('Responses', 'function arguments changed output type');
+    const delta = event.delta ?? '';
+    if (!delta) return;
+    if (typeof delta !== 'string' || this.functionPhases.get(index) === 'final') {
+      throw createRelayStreamError('Responses', 'received invalid or late function arguments');
+    }
+    this.budget.reserve(delta);
+    this.sizes.set(index, (this.sizes.get(index) ?? 0) + Buffer.byteLength(delta, 'utf8'));
+    item.arguments += delta;
+  }
+
+  private mergeFunction(index: number, item: ResponsesOutputItemFunctionCall, prior: ResponsesOutputItemFunctionCall | undefined, added: boolean): void {
+    for (const key of ['id', 'call_id', 'name'] as const) {
+      const next = item[key];
+      const previous = prior?.[key];
+      if ((next !== undefined && typeof next !== 'string') || (next && previous && next !== previous)) {
+        throw createRelayStreamError('Responses', 'received inconsistent function call identity');
+      }
+      if (!next && previous) item[key] = previous;
+    }
+    const phase = this.functionPhases.get(index);
+    if (item.arguments !== undefined && typeof item.arguments !== 'string') {
+      throw createRelayStreamError('Responses', 'received invalid function call arguments');
+    }
+    if (!item.arguments?.trim()) item.arguments = prior?.arguments ?? '';
+    else if (phase === 'final' && prior && item.arguments !== prior.arguments) {
+      // A repeated final snapshot may format the same JSON differently.
+      if (JSON.stringify(stableJsonValue(parseArguments(prior.arguments))) !== JSON.stringify(stableJsonValue(parseArguments(item.arguments)))) {
+        throw createRelayStreamError('Responses', 'received inconsistent function call arguments');
+      }
+    } else if (added && prior?.arguments) item.arguments = prior.arguments;
+
+    if (phase === 'incomplete' || (item.status !== undefined && item.status !== 'completed' && !(added && item.status === 'in_progress'))) {
+      this.functionPhases.set(index, 'incomplete');
+    } else {
+      this.functionPhases.set(index, added && phase !== 'final' ? 'pending' : 'final');
+    }
   }
 
   private completeMessagePart(event: ResponsesStreamEvent): number | undefined {
@@ -119,8 +185,11 @@ export class ResponsesReplayCollector {
     return index;
   }
 
-  private put(raw: ResponsesOutputItem, explicitIndex?: number): number | undefined {
-    if (!['message', 'function_call', 'reasoning'].includes(raw.type)) return;
+  private put(raw: ResponsesOutputItem, explicitIndex?: number, added = false): number | undefined {
+    if (!['message', 'function_call', 'reasoning'].includes(raw.type)) {
+      if (explicitIndex !== undefined && this.functionPhases.has(explicitIndex)) throw createRelayStreamError('Responses', 'function call changed output type');
+      return;
+    }
     const index = this.index(explicitIndex, raw.id);
     if (!this.items.has(index) && this.items.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Responses returned too many output items.');
     const prior = this.items.get(index);
@@ -132,8 +201,9 @@ export class ResponsesReplayCollector {
       if (item.summary === null) delete item.summary;
     }
     if (prior && prior.type !== item.type && (prior.type === 'function_call' || item.type === 'function_call')) {
-      throw new Error('Responses changed the type of a function call output index.');
+      throw createRelayStreamError('Responses', 'function call changed output type');
     }
+    if (item.type === 'function_call') this.mergeFunction(index, item, prior?.type === 'function_call' ? prior : undefined, added);
     const sameItem = prior && (!item.id || !prior.id || item.id === prior.id);
     if (!sameItem || item.type !== prior?.type) this.completedMessageParts.delete(index);
     if (sameItem && item.type === 'message' && prior.type === 'message') {
@@ -171,6 +241,16 @@ export class ResponsesReplayCollector {
     this.nextIndex = Math.max(this.nextIndex, index + 1);
     return index;
   }
+}
+
+function parseArguments(value: string): object {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); }
+  catch { throw createRelayStreamError('Responses', 'received invalid function call arguments'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw createRelayStreamError('Responses', 'received invalid function call arguments');
+  }
+  return parsed;
 }
 
 function messagePartText(part: ResponsesMessageOutputContentPart | undefined): string | undefined {

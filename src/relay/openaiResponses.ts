@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { ResponsesReplayCollector } from './responsesReplay';
 import { ResponsesStreamOutput } from './responsesStreamOutput';
 import { ResponsesSseTraceCollector } from './responsesSseTrace';
-import { MAX_PROTOCOL_REPLAY_ITEMS } from './replayState';
-import { stableJsonValue } from '../json';
 import type { CancellationToken } from 'vscode';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
 import {
@@ -19,7 +17,6 @@ import type {
   OpenAIUsage,
   ResponsesFullResponse,
   ResponsesOutputItem,
-  ResponsesOutputItemFunctionCall,
   ResponsesRequest,
   ResponsesStreamEvent,
   ResponsesUsage,
@@ -36,19 +33,10 @@ export interface OpenAIResponsesRequestOptions {
   readonly sendClientRequestId?: boolean;
 }
 
-interface ResponsesFunctionState {
-  itemId?: string;
-  callId?: string;
-  name?: string;
-  argumentsDone?: boolean;
-  incompleteItem?: boolean;
-}
-
 interface ResponsesStreamState {
   parts: number;
   started: boolean;
   output?: ResponsesStreamOutput;
-  functions?: Map<number, ResponsesFunctionState>;
   /** Which terminal event closed the stream: normal completion or truncation. */
   termination?: 'completed' | 'incomplete';
 }
@@ -121,13 +109,12 @@ export async function processResponsesStream(
   token?: CancellationToken,
   maxEventBytes = MAX_SSE_EVENT_BYTES,
 ): Promise<{ parts: number; started: boolean; terminal: boolean; termination?: 'completed' | 'incomplete' }> {
-  const pendingFunctionCalls = new Map<number, ToolCall>();
   const state: ResponsesStreamState = { parts: 0, started: false };
   const trace = callbacks.onResponsesSseTrace ? new ResponsesSseTraceCollector() : undefined;
   try {
     const terminal = await readSseStream(response, {
       protocol: 'Responses', idleTimeoutMs, token, maxEventBytes, includeEventType: Boolean(trace),
-      onEventData: (data, eventType) => processResponsesSseData(data, pendingFunctionCalls, callbacks, state, trace, eventType),
+      onEventData: (data, eventType) => processResponsesSseData(data, callbacks, state, trace, eventType),
     });
     return { parts: state.parts, started: state.started, termination: state.termination, terminal };
   } finally {
@@ -137,24 +124,25 @@ export async function processResponsesStream(
 
 export function processResponsesSseLine(
   line: string,
-  pendingFunctionCalls: Map<number, ToolCall>,
+  // Retain the existing line-parser signature. All state now lives in the collector.
+  _pendingFunctionCalls: Map<number, ToolCall>,
   callbacks: StreamCallbacks,
   state: ResponsesStreamState,
 ): boolean {
   const trimmed = line.trim();
   if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) return false;
   const data = trimmed.slice('data:'.length).trim();
-  return processResponsesSseData(data, pendingFunctionCalls, callbacks, state);
+  return processResponsesSseData(data, callbacks, state);
 }
 
 function processResponsesSseData(
   data: string,
-  pendingFunctionCalls: Map<number, ToolCall>,
   callbacks: StreamCallbacks,
   state: ResponsesStreamState,
   trace?: ResponsesSseTraceCollector,
   eventType?: string,
 ): boolean {
+  if (state.termination) return true;
   if (!data) {
     trace?.record(eventType, undefined, 'empty-data');
     return false;
@@ -178,59 +166,6 @@ function processResponsesSseData(
         callbacks.onProcessingStarted?.('Responses');
       }
       return false;
-    case 'response.output_item.added': {
-      if (event.item?.type === 'function_call') {
-        const index = event.output_index ?? 0;
-        const identity = rememberFunctionIdentity(state, index, event.item.id, event.item.call_id, event.item.name);
-        if (event.item.status !== undefined && event.item.status !== 'in_progress' && event.item.status !== 'completed') {
-          identity.incompleteItem = true;
-        }
-        const prior = pendingFunctionCalls.get(index);
-        if (identity.argumentsDone && prior && event.item.arguments?.trim()) assertMatchingFunctionArguments(prior.function.arguments, event.item.arguments);
-        const call = functionCallFromItem(event.item, index, prior);
-        if (prior) call.function.arguments = prior.function.arguments;
-        pendingFunctionCalls.set(index, call);
-      }
-      return false;
-    }
-    case 'response.function_call_arguments.delta': {
-      const index = event.output_index ?? 0;
-      const identity = rememberFunctionIdentity(state, index, event.item_id);
-      if (identity.argumentsDone) {
-        if (event.delta) throw createRelayStreamError('Responses', 'received function arguments after the call completed');
-        return false;
-      }
-      const current = pendingFunctionCalls.get(index) ?? {
-        id: `call_${index}`,
-        type: 'function' as const,
-        function: { name: '', arguments: '' },
-      };
-      current.function.arguments += event.delta ?? '';
-      pendingFunctionCalls.set(index, current);
-      return false;
-    }
-    case 'response.function_call_arguments.done': {
-      const index = event.output_index ?? 0;
-      const identity = rememberFunctionIdentity(state, index, event.item_id);
-      const current = pendingFunctionCalls.get(index) ?? {
-        id: identity.callId ?? identity.itemId ?? `call_${index}`, type: 'function' as const,
-        function: { name: identity.name ?? '', arguments: '' },
-      };
-      if (event.arguments?.trim()) {
-        if (identity.argumentsDone) assertMatchingFunctionArguments(current.function.arguments, event.arguments);
-        current.function.arguments = event.arguments;
-      }
-      identity.argumentsDone = true;
-      pendingFunctionCalls.set(index, current);
-      return false;
-    }
-    case 'response.output_item.done': {
-      if (event.item?.type === 'function_call') {
-        const index = event.output_index ?? 0;
-        completeFunctionItem(state, index, event.item, pendingFunctionCalls);
-      }
-      return false;
-    }
     case 'response.completed':
     case 'response.incomplete': {
       // `response.incomplete` is a legitimate terminal event (e.g. the model
@@ -239,40 +174,15 @@ function processResponsesSseData(
       // termination value distinguishes truncation from normal completion.
       if (event.response?.error) throw createRelayStreamError('Responses', event.response.error);
       const termination = responseTermination(event.response, event.type === 'response.incomplete' ? 'incomplete' : 'completed');
-      if (termination === 'incomplete') {
-        reportIncompleteReason(event.response?.incomplete_details, callbacks);
-      } else {
-        // A terminal snapshot can fill omitted item events, but cannot rewrite
-        // an identity or argument value already finalized by an earlier event.
-        for (const [index, item] of (event.response?.output ?? []).entries()) {
-          if (item.type === 'function_call') {
-            completeFunctionItem(state, index, item, pendingFunctionCalls);
-          } else if (state.functions?.has(index)) {
-            throw createRelayStreamError('Responses', 'a completed function call changed output type');
-          }
-        }
-        // Validate the whole batch before exposing either the replay snapshot or
-        // the first executable call. An added item can contain plausible JSON.
-        for (const [index, call] of pendingFunctionCalls) {
-          const identity = state.functions?.get(index);
-          if (!identity?.argumentsDone || identity.incompleteItem || !call.function.name?.trim() || !call.function.arguments.trim()
-            || (event.response?.output?.length && index >= event.response.output.length)) {
-            throw createRelayStreamError('Responses', 'received an incomplete function call');
-          }
-        }
-      }
+      if (termination === 'incomplete') reportIncompleteReason(event.response?.incomplete_details, callbacks);
       if (event.response?.usage) {
         const usage = toOpenAIUsage(event.response.usage);
         if (usage) callbacks.onOpenAIUsage?.(usage);
       }
-      const outputItems = output.finish(event.response?.output, termination === 'completed' ? pendingFunctionCalls : undefined);
-      state.parts = output.parts;
-      callbacks.onResponsesOutputItems?.(outputItems);
+      const outputItems = output.finish(event.response?.output, termination);
+      state.parts = output.parts + publishOutputItems(outputItems, callbacks);
       reportResponsesMetadata(event.response, callbacks);
       state.termination = termination;
-      // Even item/argument "done" events can contain truncated JSON when the
-      // response ends incomplete. Only a completed response releases calls.
-      if (state.termination === 'completed') state.parts += flushFunctionCalls(pendingFunctionCalls, callbacks);
       return true;
     }
     case 'response.failed':
@@ -362,27 +272,16 @@ export async function processResponsesFullResponse(
   if (allowEmptyOutput && payload.object !== undefined && payload.object !== 'response') {
     throw createRelayStreamError('Responses', 'invalid response envelope');
   }
-  if (termination === 'completed' && payload.output?.some(item =>
-    item.type === 'function_call' && ((item.status !== undefined && item.status !== 'completed')
-      || typeof item.arguments !== 'string' || !item.arguments.trim()))) {
-    throw createRelayStreamError('Responses', 'received an incomplete function call');
-  }
   if (termination === 'incomplete') reportIncompleteReason(payload.incomplete_details, callbacks);
   if (payload.usage) {
     const usage = toOpenAIUsage(payload.usage);
     if (usage) callbacks.onOpenAIUsage?.(usage);
   }
+  const outputItems = new ResponsesReplayCollector().finish(payload.output, termination);
   let parts = 0;
-  for (const item of payload.output ?? []) {
+  for (const item of outputItems) {
     if (item.type === 'message') {
       parts += emitResponseMessage(item, callbacks);
-    } else if (item.type === 'function_call' && termination === 'completed') {
-      callbacks.onToolCall({
-        id: item.call_id ?? item.id ?? 'call',
-        type: 'function',
-        function: { name: item.name, arguments: item.arguments },
-      });
-      parts++;
     } else if (item.type === 'reasoning') {
       for (const part of [...(item.summary ?? []), ...(item.content ?? [])]) {
         if (part.text) {
@@ -392,10 +291,7 @@ export async function processResponsesFullResponse(
       }
     }
   }
-  if (callbacks.onResponsesOutputItems) {
-    const replay = new ResponsesReplayCollector();
-    callbacks.onResponsesOutputItems(replay.finish(payload.output));
-  }
+  parts += publishOutputItems(outputItems, callbacks);
   reportResponsesMetadata(payload, callbacks);
   // A reasoning model may spend the entire budget before producing visible
   // text. Propagate truncation to the provider even when output is empty.
@@ -408,75 +304,14 @@ export async function processResponsesFullResponse(
   return termination;
 }
 
-function flushFunctionCall(
-  index: number,
-  pending: Map<number, ToolCall>,
-  callbacks: StreamCallbacks,
-): number {
-  const toolCall = pending.get(index);
-  if (!toolCall?.function.name) return 0;
-  pending.delete(index);
-  callbacks.onToolCall(toolCall);
-  return 1;
-}
-
-function flushFunctionCalls(pending: Map<number, ToolCall>, callbacks: StreamCallbacks): number {
-  let count = 0;
-  for (const index of [...pending.keys()].sort((a, b) => a - b)) {
-    count += flushFunctionCall(index, pending, callbacks);
-  }
-  return count;
-}
-
-function rememberFunctionIdentity(
-  state: ResponsesStreamState, index: number, itemId?: string, callId?: string, name?: string,
-): ResponsesFunctionState {
-  const identities = state.functions ??= new Map<number, ResponsesFunctionState>();
-  if (!identities.has(index) && identities.size >= MAX_PROTOCOL_REPLAY_ITEMS) {
-    throw createRelayStreamError('Responses', 'received too many function calls');
-  }
-  const identity = identities.get(index) ?? {};
-  const incoming = { itemId, callId, name };
-  for (const key of ['itemId', 'callId', 'name'] as const) {
-    const value = incoming[key];
-    if (!value) continue;
-    if (identity[key] && identity[key] !== value) {
-      throw createRelayStreamError('Responses', 'received inconsistent function call identity');
-    }
-    identity[key] = value;
-  }
-  identities.set(index, identity);
-  return identity;
-}
-
-function functionCallFromItem(item: ResponsesOutputItemFunctionCall, index: number, prior?: ToolCall): ToolCall {
-  return { id: item.call_id ?? prior?.id ?? item.id ?? `call_${index}`, type: 'function',
-    function: { name: item.name ?? prior?.function.name ?? '', arguments: item.arguments?.trim() ? item.arguments : prior?.function.arguments ?? '' } };
-}
-
-function completeFunctionItem(
-  state: ResponsesStreamState, index: number, item: ResponsesOutputItemFunctionCall, pending: Map<number, ToolCall>,
-): void {
-  const identity = rememberFunctionIdentity(state, index, item.id, item.call_id, item.name);
-  // An incomplete item is valid on a truncated turn. Remember it until the
-  // terminal event, even when a later snapshot omits the item status.
-  if (item.status !== undefined && item.status !== 'completed') identity.incompleteItem = true;
-  const prior = pending.get(index);
-  const call = functionCallFromItem(item, index, prior);
-  if (identity.argumentsDone && prior) assertMatchingFunctionArguments(prior.function.arguments, call.function.arguments);
-  identity.argumentsDone = true;
-  pending.set(index, call);
-}
-
-function assertMatchingFunctionArguments(expected: string, actual: string): void {
-  if (expected === actual) return;
-  // Relays may reformat the final JSON. Compare values only on this uncommon
-  // path; the standard identical snapshots need no extra parsing or cloning.
-  try {
-    if (JSON.stringify(stableJsonValue(JSON.parse(expected.trim() || '{}')))
-      === JSON.stringify(stableJsonValue(JSON.parse(actual.trim() || '{}')))) return;
-  } catch { /* Report the protocol disagreement without exposing arguments. */ }
-  throw createRelayStreamError('Responses', 'received inconsistent function call arguments');
+function publishOutputItems(items: ResponsesOutputItem[], callbacks: StreamCallbacks): number {
+  // Derive both views from the same validated batch before invoking a callback.
+  const calls = items.flatMap((item): ToolCall[] => item.type === 'function_call' ? [{
+    type: 'function', id: item.call_id!, function: { name: item.name, arguments: item.arguments },
+  }] : []);
+  callbacks.onResponsesOutputItems?.(items);
+  for (const call of calls) callbacks.onToolCall(call);
+  return calls.length;
 }
 
 function parseResponsesEvent(value: string): ResponsesStreamEvent {

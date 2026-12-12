@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { CancellationToken } from 'vscode';
-import { ClaudeReplayCollector } from './claudeReplay';
+import { ClaudeReplayCollector, type CompletedClaudeTool } from './claudeReplay';
 import { MAX_PROTOCOL_REPLAY_ITEMS, ReplayBudget } from './replayState';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
 import { fetchWithResponseTimeout, MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES, readResponseText, readSseStream, responseDiagnosticsMetadata, throwIfNotOk } from './http';
@@ -145,7 +145,6 @@ function processClaudeSseData(
       throw createRelayStreamError('Claude', 'invalid tool input delta or missing open tool block');
     }
     (state.toolBudget ??= new ReplayBudget()).reserve(event.delta.partial_json);
-    pending.sawArgumentDelta = true;
     pending.function.arguments += event.delta.partial_json;
   } else if (event.type === 'content_block_delta' && tools.has(event.index ?? 0)
     && (event.delta?.type === 'text_delta' || event.delta?.type === 'thinking_delta' || event.delta?.type === 'signature_delta')) {
@@ -204,7 +203,6 @@ function processClaudeSseData(
       type: 'function',
       function: { name: event.content_block.name ?? '', arguments: '' },
       argumentsFallback: JSON.stringify(event.content_block.input === undefined ? {} : event.content_block.input),
-      sawArgumentDelta: false,
       stopped: false,
     };
     if (tools.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw createRelayStreamError('Claude', 'received too many tool calls');
@@ -266,11 +264,11 @@ export async function processClaudeFullResponse(
     }
   }
   const calls = completedClaudeTools(tools, payload.stop_reason);
-  const content = replay?.finish(isClaudeTruncated(payload.stop_reason));
+  const content = replay?.finish(calls, isClaudeTruncated(payload.stop_reason));
   parts += calls.length;
   if (parts === 0) throw createIncompleteStreamError('Claude', 'empty-response');
   if (content) callbacks.onClaudeAssistantContent?.(content);
-  for (const call of calls) callbacks.onToolCall(call);
+  for (const { call } of calls) callbacks.onToolCall(call);
 }
 
 function finishClaudeStream(tools: Map<number, ToolCall>, callbacks: StreamCallbacks, state: ClaudeParseState): true {
@@ -278,9 +276,9 @@ function finishClaudeStream(tools: Map<number, ToolCall>, callbacks: StreamCallb
     throw createRelayStreamError('Claude', 'received an incomplete content block before tool use');
   }
   const calls = completedClaudeTools(tools, state.stopReason);
-  const content = state.replay?.finish(isClaudeTruncated(state.stopReason));
+  const content = state.replay?.finish(calls, isClaudeTruncated(state.stopReason));
   if (content) callbacks.onClaudeAssistantContent?.(content);
-  for (const call of calls) callbacks.onToolCall(call);
+  for (const { call } of calls) callbacks.onToolCall(call);
   state.parts += calls.length;
   state.finished = true;
   tools.clear();
@@ -291,7 +289,7 @@ export function isClaudeTruncated(stopReason: string | undefined): boolean {
   return stopReason === 'max_tokens' || stopReason === 'model_context_window_exceeded' || stopReason === 'pause_turn';
 }
 
-function completedClaudeTools(tools: Map<number, ToolCall>, stopReason: string | undefined): ToolCall[] {
+function completedClaudeTools(tools: Map<number, ToolCall>, stopReason: string | undefined): CompletedClaudeTool[] {
   // A closed content block can still contain truncated input. Wait for the
   // message stop reason before parsing or making any tool executable.
   if (isClaudeTruncated(stopReason)) return [];
@@ -301,45 +299,35 @@ function completedClaudeTools(tools: Map<number, ToolCall>, stopReason: string |
   if (!tools.size && stopReason === 'tool_use') {
     throw createRelayStreamError('Claude', 'stop_reason=tool_use was received without a tool call');
   }
-  const calls: ToolCall[] = [];
+  const calls: CompletedClaudeTool[] = [];
   const ids = new Set<string>();
-  for (const [, tool] of [...tools].sort(([a], [b]) => a - b)) {
+  for (const [index, tool] of [...tools].sort(([a], [b]) => a - b)) {
     if (!(tool as PendingClaudeToolCall).stopped || typeof tool.id !== 'string' || !tool.id.trim()
       || typeof tool.function.name !== 'string' || !tool.function.name.trim()) {
       throw createRelayStreamError('Claude', 'received an incomplete tool call');
     }
-    finalizeClaudeToolCall(tool);
+    const pending: PendingClaudeToolCall = tool;
+    // Empty deltas on a no-argument tool preserve the initial input.
+    const args = tool.function.arguments.trim() ? tool.function.arguments : pending.argumentsFallback ?? '';
+    let input: unknown;
     try {
-      const input: unknown = JSON.parse(tool.function.arguments);
-      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('not an object');
+      input = JSON.parse(args);
     } catch {
       throw createRelayStreamError('Claude', 'received invalid tool call arguments');
     }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw createRelayStreamError('Claude', 'received invalid tool call arguments');
     if (ids.has(tool.id)) throw createRelayStreamError('Claude', 'received duplicate tool call IDs');
     ids.add(tool.id);
-    calls.push(tool);
+    const call: ToolCall = { id: tool.id, type: 'function', function: { name: tool.function.name, arguments: args } };
+    calls.push({ index, call, input });
   }
   return calls;
 }
 
 type PendingClaudeToolCall = ToolCall & {
   argumentsFallback?: string;
-  sawArgumentDelta?: boolean;
   stopped?: boolean;
 };
-
-function finalizeClaudeToolCall(tool: ToolCall): void {
-  const pending = tool as PendingClaudeToolCall;
-  // Anthropic streams a no-argument tool as an empty partial_json delta, so a
-  // delta alone does not prove the input was streamed. Fall back to the initial
-  // input whenever the accumulated text is empty.
-  if ((!pending.sawArgumentDelta || !tool.function.arguments.trim()) && pending.argumentsFallback !== undefined) {
-    tool.function.arguments = pending.argumentsFallback;
-  }
-  delete pending.argumentsFallback;
-  delete pending.sawArgumentDelta;
-  delete pending.stopped;
-}
 
 function parseClaudeJson(value: string): ClaudeStreamEvent {
   try {
