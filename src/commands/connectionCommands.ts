@@ -132,6 +132,10 @@ export async function configureActiveRelay(provider: WeaveNetChatProvider): Prom
       void vscode.window.showErrorMessage(t('This connection was deleted while updating its API key. Please try again.'));
       return false;
     }
+    if (!profilesEqual(current, profile)) {
+      void vscode.window.showErrorMessage(t('This connection changed while entering its API key. Select it again.'));
+      return false;
+    }
     try {
       await provider.storeRelayKey(current, apiKey);
     } catch (error) {
@@ -200,6 +204,9 @@ export async function editConnection(provider: WeaveNetChatProvider): Promise<vo
     return true;
   });
   if (!saved) return;
+  if (profile.baseUrl !== oldProfile.baseUrl) {
+    void vscode.window.showInformationMessage(t('The Relay address changed. Set an API key for the new address.'));
+  }
   await clearDiagnosticsBestEffort(provider, oldProfile);
   await refreshAfterConnectionMutation(provider);
 }

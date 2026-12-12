@@ -248,7 +248,14 @@ describe('Claude tool completion integrity', () => {
     expect(cb.onClaudeAssistantContent).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'partial answer' }]);
   });
 
-  it.each(['{"secret":"unfinished', '[]', 'null', '1', ''])('rejects invalid completed input without publishing or exposing it: %j', async input => {
+  it.each(['', '  '])('applies the same no-argument fallback during replay for %j', async input => {
+    const cb = { ...callbacks(), onClaudeAssistantContent: vi.fn() };
+    await processClaudeStream(response([start, delta(input), stop, reason('tool_use'), { type: 'message_stop' }]), cb, 1_000);
+    expect(cb.onToolCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ function: { name: 'search', arguments: '{}' } }));
+    expect(cb.onClaudeAssistantContent).toHaveBeenCalledExactlyOnceWith([start.content_block]);
+  });
+
+  it.each(['{"secret":"unfinished', '[]', 'null', '1'])('rejects invalid completed input without publishing or exposing it: %j', async input => {
     const cb = { ...callbacks(), onClaudeAssistantContent: vi.fn() };
     await expect(processClaudeStream(response([start, delta(input), stop, reason('tool_use'), { type: 'message_stop' }]), cb, 1_000))
       .rejects.toMatchObject({ name: 'RelayStreamError', message: 'Relay Claude stream failed - received invalid tool call arguments' });

@@ -183,8 +183,13 @@ describe('connection pool model refresh', () => {
     await vi.waitFor(() => expect(releaseKey).toBeDefined());
     list.mockResolvedValue({ data: [{ id: 'new-model' }] });
     if (change === 'configuration') {
-      setProfiles([{ ...WORK_PROFILE, baseUrl: 'https://new-relay.example.test/v1' }]);
+      const replacement = { ...WORK_PROFILE, baseUrl: 'https://new-relay.example.test/v1' };
+      setProfiles([replacement]);
       fireConfigurationChange('profiles');
+      await provider.refreshModels();
+      expect(list).toHaveBeenCalledOnce();
+      expect(provider.getConnectionStatus().phase).toBe('keyMissing');
+      await provider.storeRelayKey(replacement, 'replacement-key');
     } else await secrets.store(keyFor(WORK_ID), 'replacement-key');
     await provider.refreshModels();
     releaseKey('work-key');
@@ -231,6 +236,11 @@ describe('connection pool model refresh', () => {
       profile = { ...WORK_PROFILE, baseUrl: 'https://replacement.example.test/v1' };
       setProfiles([profile]);
       fireConfigurationChange('profiles');
+      await provider.refreshModels();
+      await expect(provider.testConnection(profile)).rejects.toMatchObject({ failure: { category: 'authentication' } });
+      expect(testModels).toHaveBeenCalledOnce();
+      expect(probe).not.toHaveBeenCalled();
+      await provider.storeRelayKey(profile, 'replacement-key');
     }
     await provider.refreshModels();
     expect(testModels.mock.calls[0][0]?.isCancellationRequested).toBe(true);

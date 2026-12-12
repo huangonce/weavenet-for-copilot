@@ -419,6 +419,29 @@ describe('connection mutation queue', () => {
     expect(provider.refreshModels).toHaveBeenCalledOnce();
   });
 
+  it('keeps opaque entries and fields while modifying and adding model declarations', async () => {
+    const hidden = { id: 'future', apiType: 'future-api' };
+    const source = { ...WORK_PROFILE, models: [
+      { id: 'alpha', name: 'Old', extra: true, openai: { strictTools: true, opaque: 'keep' } },
+      hidden,
+      { id: 'alpha', apiType: 'messages', extra: 2 },
+    ] };
+    const config = configurationFixture([source] as unknown as ConnectionProfile[]);
+    pickProfile(getProfileConfiguration().profiles[0]);
+    vi.spyOn(vscode.window, 'showInputBox')
+      .mockResolvedValueOnce(WORK_PROFILE.name)
+      .mockResolvedValueOnce(WORK_PROFILE.baseUrl)
+      .mockResolvedValueOnce('{}')
+      .mockResolvedValueOnce('[{"id":"alpha","name":"New"},{"id":"alpha","apiType":"messages"},{"id":"new"}]');
+    await editConnection(providerFixture());
+    expect(config.profiles[0].models).toEqual([
+      { id: 'alpha', name: 'New', extra: true, openai: { opaque: 'keep' } },
+      hidden,
+      { id: 'alpha', apiType: 'messages', extra: 2 },
+      { id: 'new' },
+    ]);
+  });
+
   it('edits a connection while preserving its UUID and key identity', async () => {
     const config = configurationFixture([WORK_PROFILE]);
     const provider = providerFixture();
@@ -560,6 +583,19 @@ describe('connection mutation queue', () => {
 
     expect(config.profiles).toHaveLength(1);
     expect(provider.storeRelayKey).toHaveBeenCalledWith(config.profiles[0], 'new-key');
+  });
+
+  it('rejects an API key when the selected connection changed while prompting', async () => {
+    configurationFixture([WORK_PROFILE]);
+    const provider = providerFixture({ promptForRelayKeyValue: vi.fn(async () => {
+      await saveProfiles([{ ...WORK_PROFILE, baseUrl: PERSONAL_PROFILE.baseUrl }]);
+      return 'synthetic';
+    }) });
+    const error = vi.spyOn(vscode.window, 'showErrorMessage');
+    await configureActiveRelay(provider);
+    expect(provider.storeRelayKey).not.toHaveBeenCalled();
+    expect(provider.refreshConnection).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('changed while entering'));
   });
 
   it('reports a failed key save without refreshing the connection', async () => {

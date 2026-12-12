@@ -10,11 +10,23 @@ import {
 } from '../constants';
 import type { ConnectionProfile } from '../config/config';
 import { t } from '../l10n';
+import { normalizeRelayBaseUrl } from '../relay/url';
 
-type AuthProfile = Pick<ConnectionProfile, 'id' | 'name'>;
+type AuthProfile = Pick<ConnectionProfile, 'id' | 'name' | 'baseUrl'>;
+
+// Store the endpoint and credential in one SecretStorage write. The newline
+// also prevents older extension hosts from treating the envelope as an HTTP key.
+const BOUND_KEY_PREFIX = 'weavenet-key:v1\n';
+
+function encodeCredential(profile: AuthProfile, key: string): string {
+  const baseUrl = normalizeRelayBaseUrl(profile.baseUrl);
+  if (!baseUrl) throw new Error('Invalid Relay base URL.');
+  return BOUND_KEY_PREFIX + JSON.stringify({ baseUrl, key: key.trim() });
+}
 
 export class AuthManager {
   private catalogArtifactPepperTask: Promise<string> | undefined;
+  private readonly legacyEndpoints = new Map<string, string>();
 
   constructor(private readonly secrets: vscode.SecretStorage) {}
 
@@ -27,7 +39,21 @@ export class AuthManager {
    */
   async getApiKey(profile: AuthProfile): Promise<string | undefined> {
     const value = await this.secrets.get(profileSecretKey(profile.id));
-    return value?.trim() || undefined;
+    const baseUrl = normalizeRelayBaseUrl(profile.baseUrl);
+    if (!value || !baseUrl) return undefined;
+    if (value.startsWith(BOUND_KEY_PREFIX)) {
+      try {
+        const credential = JSON.parse(value.slice(BOUND_KEY_PREFIX.length)) as { baseUrl?: unknown; key?: unknown };
+        if (credential.baseUrl === baseUrl && typeof credential.key === 'string') return credential.key.trim() || undefined;
+      } catch {
+        // An incomplete record cannot safely be associated with a Relay.
+      }
+      return undefined;
+    }
+    // Old UUID keys can be read during catalog migration before the regular
+    // activation migration has persisted their original destination.
+    if (!this.legacyEndpoints.has(profile.id)) this.legacyEndpoints.set(profile.id, baseUrl);
+    return this.legacyEndpoints.get(profile.id) === baseUrl ? value.trim() || undefined : undefined;
   }
 
   async hasApiKey(profile: AuthProfile): Promise<boolean> {
@@ -58,7 +84,7 @@ export class AuthManager {
   }
 
   async storeApiKey(profile: AuthProfile, apiKey: string): Promise<void> {
-    await this.secrets.store(profileSecretKey(profile.id), apiKey.trim());
+    await this.secrets.store(profileSecretKey(profile.id), encodeCredential(profile, apiKey));
   }
 
   async clearProfileApiKey(profile: AuthProfile): Promise<void> {
@@ -79,6 +105,10 @@ export class AuthManager {
   }
 
   async migrateProfileApiKeys(profiles: readonly AuthProfile[]): Promise<void> {
+    for (const profile of profiles) {
+      const endpoint = normalizeRelayBaseUrl(profile.baseUrl);
+      if (endpoint && !this.legacyEndpoints.has(profile.id)) this.legacyEndpoints.set(profile.id, endpoint);
+    }
     for (const profile of profiles) await this.migrateProfileApiKey(profile);
   }
 
@@ -87,15 +117,21 @@ export class AuthManager {
     const sourceKey = legacyProfileSecretKey(profile.name);
     const [target, source] = await Promise.all([this.secrets.get(targetKey), this.secrets.get(sourceKey)]);
     if (target !== undefined) {
+      if (!target.startsWith(BOUND_KEY_PREFIX) && target.trim()
+        && this.legacyEndpoints.get(profile.id) === normalizeRelayBaseUrl(profile.baseUrl)
+        && await this.secrets.get(targetKey) === target) {
+        await this.storeApiKey(profile, target);
+      }
       // The id-keyed secret is already in place, so any leftover legacy entry is
       // dead weight that must not stay resolvable per name.
       if (source !== undefined) await Promise.resolve(this.secrets.delete(sourceKey)).catch(() => undefined);
       return;
     }
     if (!source?.trim()) return;
+    const credential = encodeCredential(profile, source);
     try {
-      await this.secrets.store(targetKey, source);
-      if (await this.secrets.get(targetKey) !== source) throw new Error('Could not verify the migrated API key.');
+      await this.secrets.store(targetKey, credential);
+      if (await this.secrets.get(targetKey) !== credential) throw new Error('Could not verify the migrated API key.');
       await this.secrets.delete(sourceKey);
     } catch {
       await restoreSecret(this.secrets, targetKey, target);

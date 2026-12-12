@@ -127,12 +127,16 @@ export async function processOpenAIStream(
 }> {
   const pendingToolCalls = new Map<number, ToolCall>();
   const state: OpenAIStreamState = { responseParts: 0, started: false, sawFinishReason: false };
+  // A usage chunk or a late relay error can follow finish_reason. Keep the
+  // validated batch private until the transport has actually settled.
+  const completed: ToolCall[] = [];
+  const staged = { ...callbacks, onToolCall: (call: ToolCall) => completed.push(call) };
   const terminal = await readSseStream(response, {
     protocol: 'OpenAI', idleTimeoutMs, token, maxEventBytes,
-    onEventData: (data) => processOpenAISseData(data, pendingToolCalls, callbacks, state),
+    onEventData: (data) => processOpenAISseData(data, pendingToolCalls, staged, state),
   });
   if (terminal && !state.sawFinishReason) {
-    const flushed = flushToolCalls(pendingToolCalls, callbacks);
+    const flushed = flushToolCalls(pendingToolCalls, staged);
     state.pendingToolBytes = 0;
     state.pendingArgumentEnds?.clear();
     state.responseParts += flushed;
@@ -142,6 +146,13 @@ export async function processOpenAIStream(
       'OpenAI',
       `finish_reason=${state.finishReason ?? 'unknown'} was received with unfinished tool calls`,
     );
+  }
+  if (completed.length) {
+    validateOpenAIFinishReason(state.finishReason, completed.length);
+    for (const call of completed) {
+      if (token?.isCancellationRequested) throw new DOMException('Request cancelled', 'AbortError');
+      callbacks.onToolCall(call);
+    }
   }
   return {
     responseParts: state.responseParts, started: state.started, sawFinishReason: state.sawFinishReason,
@@ -179,6 +190,14 @@ function processOpenAISseData(
     callbacks.onOpenAIUsage?.(chunk.usage);
   }
   const choice = chunk.choices?.[0];
+  if (state.sawFinishReason && choice) {
+    if (choice.delta?.tool_calls?.length || choice.delta?.content || choice.delta?.refusal
+      || choice.delta?.reasoning || choice.delta?.reasoning_content
+      || (choice.finish_reason && choice.finish_reason !== state.finishReason)) {
+      throw createRelayStreamError('OpenAI', 'received conflicting data after the choice finished');
+    }
+    return false;
+  }
   if (choice && (Object.hasOwn(choice, 'delta') || Object.hasOwn(choice, 'finish_reason'))) {
     if (!state.started) {
       state.started = true;

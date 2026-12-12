@@ -249,6 +249,28 @@ describe('DeepSeek Chat reasoning history', () => {
   });
 });
 
+describe('Chat tool call settlement', () => {
+  const batch = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'one', type: 'function',
+    function: { name: 'ping', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] };
+
+  it.each([batch, { error: { message: 'fixture failure' } }, { choices: [{ finish_reason: 'length' }] }])(
+    'rejects late or repeated frames before tool publication (%j)', async frame => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([batch, frame, '[DONE]']));
+      const current = context('chat-completions');
+      await expect(provideOpenAIResponse(current)).rejects.toThrow();
+      expect(current.parts.some(part => part instanceof vscode.LanguageModelToolCallPart)).toBe(false);
+    });
+
+  it('accepts late usage and duplicate empty finish markers without replaying the tool', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sse([batch, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      { choices: [], usage: { prompt_tokens: 80, completion_tokens: 5 } }, '[DONE]']));
+    const current = context('chat-completions');
+    await provideOpenAIResponse(current);
+    expect(current.parts.filter(part => part instanceof vscode.LanguageModelToolCallPart)).toHaveLength(1);
+    expect(current.parts.some(part => part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage')).toBe(true);
+  });
+});
+
 describe('Responses phase and message boundaries', () => {
   it.each(['json', 'stream'])('rejects duplicate Chat tool IDs before the first host callback (%s)', async mode => {
     const call = { id: 'duplicate', type: 'function', function: { name: 'ping', arguments: '{}' } };

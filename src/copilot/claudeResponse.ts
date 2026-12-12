@@ -35,27 +35,30 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
     ? convertClaudeTools(options.tools, explicitCaching, config.claudePromptCachingTTL)
     : undefined;
   const required = !!tools?.length && options.toolMode === vscode.LanguageModelChatToolMode.Required;
-  const manual = (routedModel.claude?.thinkingMode ?? 'manual') === 'manual';
-  const forcedAllowed = routedModel.claude?.forcedToolChoice ?? (routedModel.claude?.thinkingMode === 'manual');
+  const thinkingMode = routedModel.claude?.thinkingMode;
+  const manual = thinkingMode === 'manual';
+  const forcedAllowed = routedModel.claude?.forcedToolChoice ?? manual;
   if (required && !forcedAllowed) throw new vscode.LanguageModelError('This model has not declared support for Required/forced tool choice. Select Auto tool mode or a supported model.');
   const maxOutputTokens = getConfiguredMaxOutputTokens(model.maxOutputTokens, config.maxOutputTokens, options);
   const sampling = getConfiguredSampling(config, options);
-  const thinking = !replayAvailable || (required && manual) ? undefined : toClaudeThinking(
-    getConfiguredReasoningEffort(routedModel, options), maxOutputTokens,
-    routedModel.claude?.thinkingMode ?? 'manual',
+  // A generic reasoning flag does not imply support for a manual token budget.
+  const thinking = !thinkingMode || !replayAvailable || (required && manual) ? undefined : toClaudeThinking(
+    getConfiguredReasoningEffort(routedModel, options), maxOutputTokens, thinkingMode,
   );
   const lastAssistant = [...messages.messages].reverse().find((message) => message.role === 'assistant');
   const continuingThinking = lastAssistant?.content.some((part) => part.kind === 'thinking'
     && part.protocolReplay?.apiType === 'messages' && part.protocolReplay.identity === context.protocolIdentity
     && part.protocolReplay.claude?.some((block) => block.type === 'tool_use')
     && part.protocolReplay.claude.some((block) => block.type === 'thinking' || block.type === 'redacted_thinking'));
-  if (continuingThinking && !thinking) throw new vscode.LanguageModelError(
+  // A model with implicit, always-on thinking may return signed tool turns
+  // without accepting a thinking parameter. Keep the same implicit mode.
+  if (continuingThinking && !thinking && (thinkingMode || routedModel.thinking === false)) throw new vscode.LanguageModelError(
     'Thinking cannot be disabled during a native thinking tool continuation. Use Auto tool mode with thinking, or start a new conversation.',
   );
   const converted = convertClaudeMessages(messages, {
     supportsImageInput: supportsImageInputForRoutedModel(routedModel, config),
     promptCaching: explicitCaching, cacheTTL: config.claudePromptCachingTTL,
-    protocolIdentity: context.protocolIdentity, requiresThinkingState: !!thinking,
+    protocolIdentity: context.protocolIdentity, requiresThinkingState: !!thinking || !!continuingThinking,
   });
   const request: ClaudeRequest = {
     model: routedModel.upstreamId,
@@ -68,8 +71,8 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
     stream: true,
     ...(automaticCaching ? { cache_control: { type: 'ephemeral' as const,
       ...(config.claudePromptCachingTTL === '1h' ? { ttl: '1h' as const } : {}) } } : {}),
-    temperature: !thinking && (routedModel.claude?.sampling ?? (routedModel.claude?.thinkingMode === 'manual')) ? clampClaudeTemperature(sampling.temperature) : undefined,
-    top_p: !thinking && (routedModel.claude?.sampling ?? (routedModel.claude?.thinkingMode === 'manual')) ? sampling.top_p : undefined,
+    temperature: !thinking && (routedModel.claude?.sampling ?? manual) ? clampClaudeTemperature(sampling.temperature) : undefined,
+    top_p: !thinking && (routedModel.claude?.sampling ?? manual) ? sampling.top_p : undefined,
     ...(tools?.length ? {
       tools,
       // Anthropic extended thinking is incompatible with forced tool choice.

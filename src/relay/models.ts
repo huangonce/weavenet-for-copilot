@@ -96,7 +96,7 @@ function toConfigurationSchema(model: RoutedModel, budget: ReturnType<typeof mod
       default: DEFAULT_INPUT_TOKENS,
     };
   }
-  if (model.thinking) {
+  if (model.thinking && (model.apiType !== 'messages' || model.claude?.thinkingMode)) {
     const efforts = model.apiType === 'messages' && model.claude?.thinkingMode === 'adaptive'
       ? model.claude.reasoningEfforts ?? ['low', 'medium', 'high', 'max']
       : model.apiType !== 'messages' && model.openai?.reasoningEfforts?.length
@@ -259,19 +259,20 @@ export function toRoutedModel(
     record.tool_calling,
   );
   const nativeThinking = objectFrom(capabilities.thinking);
-  const manualThinking = nativeThinking.supported === false ? false : objectFrom(objectFrom(nativeThinking.types).enabled).supported;
-  const adaptiveThinking = objectFrom(objectFrom(nativeThinking.types).adaptive).supported;
+  const thinkingTypes = objectFrom(nativeThinking.types);
+  const manualThinking = nativeThinking.supported !== false && objectFrom(thinkingTypes.enabled).supported === true;
+  const adaptiveThinking = nativeThinking.supported !== false && objectFrom(thinkingTypes.adaptive).supported === true;
   const declaredClaude = normalizeClaudeRequestCapabilities(capabilities.claude ?? record.claude);
   const effortSupport = objectFrom(capabilities.effort);
   const nativeEfforts = (['low', 'medium', 'high', 'xhigh', 'max'] as ClaudeEffort[])
     .filter((level) => objectFrom(effortSupport[level]).supported === true);
-  const inferredClaude = apiType === 'messages' && (adaptiveThinking === true || manualThinking === true)
-    ? { sampling: manualThinking === true, forcedToolChoice: manualThinking === true, thinkingMode: adaptiveThinking === true ? 'adaptive' as const : 'manual' as const,
+  const inferredClaude = apiType === 'messages' && (adaptiveThinking || manualThinking)
+    ? { sampling: manualThinking, forcedToolChoice: manualThinking, thinkingMode: adaptiveThinking ? 'adaptive' as const : 'manual' as const,
       reasoningEfforts: nativeEfforts.length ? nativeEfforts : undefined } : undefined;
   const claude = inferredClaude || declaredClaude ? { ...inferredClaude,
     ...Object.fromEntries(Object.entries(declaredClaude ?? {}).filter(([, value]) => value !== undefined)) } : undefined;
-  const thinking = booleanFrom(apiType === 'messages' && adaptiveThinking === true ? true : undefined, apiType === 'messages' ? manualThinking : undefined,
-    capabilities.reasoning, capabilities.thinking, apiType !== 'messages' ? nativeThinking.supported : undefined, record.reasoning);
+  const claudeThinking = apiType === 'messages' ? booleanFrom(nativeThinking.supported, claude?.thinkingMode ? true : undefined) : undefined;
+  const thinking = booleanFrom(claudeThinking, capabilities.reasoning, capabilities.thinking, nativeThinking.supported, record.reasoning);
   const metadataSources: ModelMetadataSources = {
     contextWindow: contextWindow === undefined ? undefined : 'api',
     maxInputTokens: maxInputTokens === undefined ? undefined : 'api',
@@ -326,7 +327,7 @@ export function fromConfiguredModel(model: ConfiguredModel, defaultApiType: ApiT
     maxOutputTokens: tokenLimit(model.maxOutputTokens),
     toolCalling: model.toolCalling,
     imageInput: model.imageInput,
-    thinking: model.thinking,
+    thinking: model.thinking ?? (apiType === 'messages' && model.claude?.thinkingMode ? true : undefined),
     openai: model.openai,
     claude: model.claude,
     metadataSources: {},

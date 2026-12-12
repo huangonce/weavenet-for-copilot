@@ -82,11 +82,13 @@ export class ClaudeReplayCollector {
   private finalizeTool(index: number): void {
     const text = this.toolJson.get(index);
     if (text === undefined) return;
+    this.toolJson.delete(index);
+    // Empty deltas leave the input from content_block_start authoritative.
+    if (!text.trim()) return;
     const block = this.blocks.get(index);
     if (block?.type === 'tool_use') {
       try { block.input = JSON.parse(text); }
       catch { throw createRelayStreamError('Claude', 'received invalid tool call arguments'); }
     }
-    this.toolJson.delete(index);
   }
 }

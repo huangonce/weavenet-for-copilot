@@ -24,6 +24,83 @@ function fixture(events: ResponsesStreamEvent[]) {
 }
 
 describe('Responses function-call completion', () => {
+  it.each(['queued', 'unexpected', 'in_progress', 'cancelled', 'failed', null])(
+    'rejects JSON status %j before publishing a tool or replay state', async status => {
+      const { callbacks } = fixture([]);
+      const response = new Response(JSON.stringify({ status, output: [item] }));
+      await expect(processResponsesFullResponse(response, callbacks)).rejects.toThrow();
+      expect(callbacks.onToolCall).not.toHaveBeenCalled();
+      expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    });
+
+  it.each(['incomplete', 'in_progress', 'failed', 'cancelled'] as const)(
+    'rejects a response.completed event carrying status %s', async status => {
+      const { callbacks, result } = fixture([itemDone(), { type: 'response.completed', response: { status, output: [item] } }]);
+      await expect(result()).rejects.toThrow('status disagree');
+      expect(callbacks.onToolCall).not.toHaveBeenCalled();
+      expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    });
+
+  it('rejects response.completed with an embedded response error', async () => {
+    const { callbacks, result } = fixture([itemDone(), { type: 'response.completed', response: {
+      status: 'completed', error: { message: 'failed' },
+    } }]);
+    await expect(result()).rejects.toThrow();
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it.each(['incomplete', 'in_progress', 'queued', 'unexpected'])(
+    'rejects the entire JSON and SSE batch when a later function has status %s', async status => {
+      const output = [item, { ...item, id: 'fc_2', call_id: 'call_2', status }];
+      const { callbacks, result } = fixture([{ type: 'response.completed', response: { status: 'completed', output } }]);
+      const json = new Response(JSON.stringify({ status: 'completed', output }));
+      await expect(processResponsesFullResponse(json, callbacks)).rejects.toThrow('incomplete function call');
+      await expect(result()).rejects.toThrow('incomplete function call');
+      expect(callbacks.onToolCall).not.toHaveBeenCalled();
+      expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    });
+
+  it('retains the incomplete item verdict even when a terminal snapshot omits status', async () => {
+    const { callbacks, result } = fixture([added, itemDone({ status: 'incomplete' }), completed]);
+    await expect(result()).rejects.toThrow('incomplete function call');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it('marks arguments-only tool completion as completed for the next turn', async () => {
+    const { callbacks, result } = fixture([added, argumentsDone(), { type: 'response.completed', response: {} }]);
+    await expect(result()).resolves.toMatchObject({ terminal: true, parts: 1 });
+    expect(callbacks.onResponsesOutputItems).toHaveBeenCalledExactlyOnceWith([{ ...item, status: 'completed' }]);
+  });
+
+  it('rejects arguments.done on an explicitly incomplete initial item', async () => {
+    const { callbacks, result } = fixture([{ ...added, item: { ...item, status: 'incomplete' } }, argumentsDone(), completed]);
+    await expect(result()).rejects.toThrow('incomplete function call');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '{}', '{"q":"complete-looking"}'])('does not publish added-only tools with arguments %j', async args => {
+    const { callbacks, result } = fixture([itemDone(),
+      { type: 'response.output_item.added', output_index: 1, item: { ...item, arguments: args, id: 'fc_2', call_id: 'call_2' } },
+      { type: 'response.completed', response: { status: 'completed', output: [] } },
+    ]);
+    await expect(result()).rejects.toThrow('incomplete function call');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a delta-only call if an apparently complete argument never receives a done event', async () => {
+    const { callbacks, result } = fixture([added,
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: '{}' },
+      { type: 'response.completed', response: { status: 'completed' } },
+    ]);
+    await expect(result()).rejects.toThrow('incomplete function call');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
   it('emits one callback for the standard argument-done/item-done/terminal sequence', async () => {
     const { callbacks, result } = fixture([added, argumentsDone(), itemDone(), completed]);
     await expect(result()).resolves.toMatchObject({ terminal: true, parts: 1 });

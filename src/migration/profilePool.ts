@@ -129,7 +129,7 @@ function upgradeModel(model: Record<string, unknown>, defaultApi: ApiType, strat
 }
 
 async function legacyCatalog(context: vscode.ExtensionContext, entry: Record<string, unknown>, strategy: string): Promise<LegacyCatalog> {
-  const profile = { id: entry.id as string, name: entry.name as string };
+  const profile = { id: entry.id as string, name: entry.name as string, baseUrl: entry.baseUrl as string };
   const auth = new AuthManager(context.secrets);
   const apiKey = await auth.getApiKey(profile);
   const verifyCurrent = async () => { if (await auth.getApiKey(profile) !== apiKey) throw new Error(t('The Relay credentials changed during migration. Reload to retry.')); };

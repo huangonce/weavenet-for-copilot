@@ -182,7 +182,7 @@ describe('OpenAI response parsing', () => {
     expect(harness.cb.onToolCall).not.toHaveBeenCalled();
   });
 
-  it('clears byte and argument-tail state before a flushed tool index is reused', () => {
+  it('clears byte and argument-tail state and rejects tool index reuse after the finish reason', () => {
     const harness = toolBudgetHarness();
     harness.delta({ index: 0, id: 'old', function: { name: 'echo', arguments: '{"x":"😀"}' } });
     harness.finish();
@@ -190,12 +190,9 @@ describe('OpenAI response parsing', () => {
     expect(harness.state.pendingToolBytes).toBe(0);
     expect(harness.state.pendingArgumentEnds?.size).toBe(0);
 
-    for (const argumentsDelta of ['{"x":"\ud83d', '', '\ude00', '"}']) {
-      harness.delta({ index: 0, id: 'new', function: { name: 'echo', arguments: argumentsDelta } });
-      harness.expectExactBytes();
-    }
-    harness.finish();
-    expect(harness.cb.onToolCall.mock.calls.map(([call]) => call.id)).toEqual(['old', 'new']);
+    expect(() => harness.delta({ index: 0, id: 'new', function: { name: 'echo', arguments: '{}' } }))
+      .toThrow('after the choice finished');
+    expect(harness.cb.onToolCall.mock.calls.map(([call]) => call.id)).toEqual(['old']);
     expect(harness.pending.size).toBe(0);
     expect(harness.state.pendingToolBytes).toBe(0);
     expect(harness.state.pendingArgumentEnds?.size).toBe(0);

@@ -41,6 +41,7 @@ interface ResponsesFunctionState {
   callId?: string;
   name?: string;
   argumentsDone?: boolean;
+  incompleteItem?: boolean;
 }
 
 interface ResponsesStreamState {
@@ -181,6 +182,9 @@ function processResponsesSseData(
       if (event.item?.type === 'function_call') {
         const index = event.output_index ?? 0;
         const identity = rememberFunctionIdentity(state, index, event.item.id, event.item.call_id, event.item.name);
+        if (event.item.status !== undefined && event.item.status !== 'in_progress' && event.item.status !== 'completed') {
+          identity.incompleteItem = true;
+        }
         const prior = pendingFunctionCalls.get(index);
         if (identity.argumentsDone && prior && event.item.arguments) assertMatchingFunctionArguments(prior.function.arguments, event.item.arguments);
         const call = functionCallFromItem(event.item, index, prior);
@@ -233,14 +237,28 @@ function processResponsesSseData(
       // hit max_output_tokens). The partially generated output is still valid,
       // so it is reported as a terminal event rather than an error; the
       // termination value distinguishes truncation from normal completion.
-      if (event.type === 'response.completed') {
+      const termination = event.type === 'response.incomplete' ? 'incomplete' : 'completed';
+      if (event.response?.error) throw createRelayStreamError('Responses', event.response.error);
+      if (event.response?.status !== undefined && event.response.status !== termination) {
+        throw createRelayStreamError('Responses', 'terminal event and response status disagree');
+      }
+      if (termination === 'completed') {
         // A terminal snapshot can fill omitted item events, but cannot rewrite
         // an identity or argument value already finalized by an earlier event.
         for (const [index, item] of (event.response?.output ?? []).entries()) {
           if (item.type === 'function_call') {
             completeFunctionItem(state, index, item, pendingFunctionCalls);
-          } else if (state.functions?.get(index)?.argumentsDone) {
+          } else if (state.functions?.has(index)) {
             throw createRelayStreamError('Responses', 'a completed function call changed output type');
+          }
+        }
+        // Validate the whole batch before exposing either the replay snapshot or
+        // the first executable call. An added item can contain plausible JSON.
+        for (const [index, call] of pendingFunctionCalls) {
+          const identity = state.functions?.get(index);
+          if (!identity?.argumentsDone || identity.incompleteItem || !call.function.name
+            || (event.response?.output?.length && index >= event.response.output.length)) {
+            throw createRelayStreamError('Responses', 'received an incomplete function call');
           }
         }
       }
@@ -249,9 +267,16 @@ function processResponsesSseData(
         if (usage) callbacks.onOpenAIUsage?.(usage);
       }
       const outputItems = output.finish(event.response?.output);
+      // Some relays send only arguments.done after item.added. The completed
+      // batch above has been validated, so don't replay the initial placeholder.
+      if (termination === 'completed') {
+        for (const item of outputItems) {
+          if (item.type === 'function_call' && item.status === 'in_progress') item.status = 'completed';
+        }
+      }
       state.parts = output.parts;
       callbacks.onResponsesOutputItems?.(outputItems);
-      state.termination = event.type === 'response.incomplete' ? 'incomplete' : 'completed';
+      state.termination = termination;
       // Even item/argument "done" events can contain truncated JSON when the
       // response ends incomplete. Only a completed response releases calls.
       if (state.termination === 'completed') state.parts += flushFunctionCalls(pendingFunctionCalls, callbacks);
@@ -299,11 +324,21 @@ export async function processResponsesFullResponse(
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw createRelayStreamError('Responses', 'invalid response envelope');
   if (payload.error) throw createRelayStreamError('Responses', payload.error);
   if (payload.status === 'failed') throw createRelayStreamError('Responses', 'response failed');
-  if (payload.status === 'cancelled' || payload.status === 'in_progress') throw createIncompleteStreamError('Responses', 'missing-terminal-event');
-  if (allowEmptyOutput && (!Array.isArray(payload.output) || payload.output.some(item => !item || typeof item.type !== 'string')
-    || (payload.status !== undefined && payload.status !== 'completed' && payload.status !== 'incomplete')
-    || (payload.object !== undefined && payload.object !== 'response'))) {
+  // Some compatible relays omit status. An explicit nonterminal or unknown
+  // value must never make an item executable, even if it includes arguments.
+  if (payload.status !== undefined && payload.status !== 'completed' && payload.status !== 'incomplete') {
+    throw createIncompleteStreamError('Responses', 'missing-terminal-event');
+  }
+  if ((payload.output !== undefined || allowEmptyOutput)
+    && (!Array.isArray(payload.output) || payload.output.some(item => !item || typeof item.type !== 'string'))) {
     throw createRelayStreamError('Responses', 'invalid response envelope');
+  }
+  if (allowEmptyOutput && payload.object !== undefined && payload.object !== 'response') {
+    throw createRelayStreamError('Responses', 'invalid response envelope');
+  }
+  if (payload.status !== 'incomplete' && payload.output?.some(item =>
+    item.type === 'function_call' && item.status !== undefined && item.status !== 'completed')) {
+    throw createRelayStreamError('Responses', 'received an incomplete function call');
   }
   if (payload.usage) {
     const usage = toOpenAIUsage(payload.usage);
@@ -393,6 +428,9 @@ function completeFunctionItem(
   state: ResponsesStreamState, index: number, item: ResponsesOutputItemFunctionCall, pending: Map<number, ToolCall>,
 ): void {
   const identity = rememberFunctionIdentity(state, index, item.id, item.call_id, item.name);
+  // An incomplete item is valid on a truncated turn. Remember it until the
+  // terminal event, even when a later snapshot omits the item status.
+  if (item.status !== undefined && item.status !== 'completed') identity.incompleteItem = true;
   const prior = pending.get(index);
   const call = functionCallFromItem(item, index, prior);
   if (identity.argumentsDone && prior) assertMatchingFunctionArguments(prior.function.arguments, call.function.arguments);

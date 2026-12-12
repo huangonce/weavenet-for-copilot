@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { ConnectionProfile } from './config';
+import type { ConfiguredModel, ConnectionProfile } from './config';
 import { normalizeConnectionProfiles, readStoredProfiles } from './config';
 import { CONFIG_SECTION } from '../constants';
 import { t } from '../l10n';
@@ -38,10 +38,56 @@ export function readEditableProfiles() {
 
 export function editStoredProfile(source: Record<string, unknown>, previous: ConnectionProfile, edited: ConnectionProfile): Record<string, unknown> {
   const result = { ...source };
-  for (const key of ['name', 'baseUrl', 'apiType', 'includeModels', 'excludeModels', 'models'] as const) {
+  for (const key of ['name', 'baseUrl', 'apiType', 'includeModels', 'excludeModels'] as const) {
     if (JSON.stringify(previous[key]) === JSON.stringify(edited[key])) continue;
     if (edited[key] === undefined) delete result[key];
     else result[key] = edited[key];
+  }
+  if (JSON.stringify(previous.models) !== JSON.stringify(edited.models)) {
+    result.models = mergeEditedModels(source.models, previous, edited.models ?? []);
+  }
+  return result;
+}
+
+/** Match duplicate declarations in their original order. Opaque entries were
+ * hidden from the editor, so an edit must never be interpreted as their removal. */
+function mergeEditedModels(raw: unknown, profile: ConnectionProfile, models: ConfiguredModel[]): unknown[] {
+  if (!Array.isArray(raw)) return models;
+  const keyOf = (model: ConfiguredModel) => JSON.stringify([model.id, model.apiType]);
+  const known = new Map<string, Array<{ original: object; visible: ConfiguredModel }>>();
+  const hidden = new Map<number, unknown>();
+  for (const [index, original] of (raw as unknown[]).entries()) {
+    const visible = normalizeConnectionProfiles([{ ...profile, models: [original] }])[0]?.models?.[0];
+    if (!visible || !original || typeof original !== 'object') {
+      hidden.set(index, original);
+      continue;
+    }
+    const key = keyOf(visible);
+    const entries = known.get(key) ?? [];
+    entries.push({ original, visible });
+    known.set(key, entries);
+  }
+  const result: unknown[] = models.map(model => {
+    const entry = known.get(keyOf(model))?.shift();
+    return entry ? patchVisibleFields(entry.original, entry.visible, model) : model;
+  });
+  for (const [index, value] of hidden) result.splice(index, 0, value);
+  return result;
+}
+
+function patchVisibleFields(original: object, previous: object, edited: object): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...original };
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(edited)])) {
+    const value = (edited as Record<string, unknown>)[key];
+    const before: unknown = (previous as Record<string, unknown>)[key];
+    if (JSON.stringify(before) === JSON.stringify(value)) continue;
+    const stored = result[key];
+    if (stored && typeof stored === 'object' && !Array.isArray(stored) && before && typeof before === 'object') {
+      const nested = patchVisibleFields(stored, before, value && typeof value === 'object' ? value : {});
+      if (Object.keys(nested).length) result[key] = nested;
+      else delete result[key];
+    } else if (value === undefined) delete result[key];
+    else result[key] = value;
   }
   return result;
 }

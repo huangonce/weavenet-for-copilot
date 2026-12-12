@@ -9,8 +9,8 @@ import {
   RELAY_API_KEY_SECRET,
 } from '../../src/constants';
 
-const work = { id: '11111111-1111-4111-8111-111111111111', name: 'Work relay' };
-const personal = { id: '22222222-2222-4222-8222-222222222222', name: 'Personal relay' };
+const work = { id: '11111111-1111-4111-8111-111111111111', name: 'Work relay', baseUrl: 'https://work.example.test/v1' };
+const personal = { id: '22222222-2222-4222-8222-222222222222', name: 'Personal relay', baseUrl: 'https://personal.example.test/v1' };
 
 class InMemorySecrets {
   readonly values = new Map<string, string>();
@@ -40,6 +40,31 @@ function legacyProfileKey(name: string): string {
 }
 
 describe('Relay API key storage', () => {
+  it('binds keys to the normalized endpoint, including its path, across restarts', async () => {
+    const secrets = new InMemorySecrets();
+    const other = { ...work, baseUrl: personal.baseUrl };
+    await new AuthManager(secrets as never).storeApiKey(work, 'original');
+    const auth = new AuthManager(secrets as never);
+    await expect(auth.getApiKey({ ...work, name: 'Renamed', baseUrl: 'https://WORK.example.test:443/v1/' })).resolves.toBe('original');
+    await expect(auth.getApiKey({ ...work, baseUrl: 'https://work.example.test/other' })).resolves.toBeUndefined();
+    await auth.migrateProfileApiKeys([other]);
+    await expect(auth.getApiKey(other)).resolves.toBeUndefined();
+    await auth.storeApiKey(other, 'replacement');
+    await expect(auth.getApiKey(work)).resolves.toBeUndefined();
+    await expect(auth.getApiKey(other)).resolves.toBe('replacement');
+  });
+
+  it.each(['uuid', 'name'])('upgrades %s legacy keys once without rebinding them to future addresses', async kind => {
+    const secrets = new InMemorySecrets();
+    await secrets.store(kind === 'uuid' ? profileSecretKey(work.id) : legacyProfileKey(work.name), 'original');
+    await new AuthManager(secrets as never).migrateProfileApiKeys([work]);
+    const other = { ...work, baseUrl: personal.baseUrl };
+    const next = new AuthManager(secrets as never);
+    await next.migrateProfileApiKeys([other]);
+    expect(await next.getApiKey(work)).toBe('original');
+    expect(await next.getApiKey(other)).toBeUndefined();
+  });
+
   it('limits partial bulk deletion to confirmed profile keys', async () => {
     const secrets = new InMemorySecrets();
     const auth = new AuthManager(secrets as never);
@@ -104,7 +129,7 @@ describe('Relay API key storage', () => {
 
     await auth.migrateProfileApiKeys([work]);
 
-    expect(secrets.values.get(profileSecretKey(work.id))).toBe('work-key');
+    expect(await auth.getApiKey(work)).toBe('work-key');
     expect(secrets.values.has(legacyProfileKey(work.name))).toBe(false);
   });
 
