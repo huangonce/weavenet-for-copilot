@@ -274,7 +274,9 @@ npm run package:list
 
 `npm run test:integration` 同时加载独立测试扩展，通过已注册模型的 `selectChatModels` / `sendRequest` / `countTokens` 验证宿主 RPC，覆盖三协议文本、工具 Schema、思考工作量和协议状态跨轮回放，并检查缓存控制、手动 Token 对比、取消及错误不会重发生成请求。测试只连接本地模拟 Relay，期间关闭在线元数据并在结束时恢复设置；使用隔离的宿主用户目录与扩展安装目录。可通过 `VSCODE_VERSION` 选择版本，或通过 `VSCODE_EXECUTABLE_PATH` 使用已经准备好的测试宿主而跳过下载。对已打包产物执行 `VSCODE_TEST_VSIX=/绝对路径/extension.vsix node test/integration/run.cjs`，可跳过源码编译并测试真实安装文件。2026-10-19 的已安装 VSIX 回归已通过 Linux VS Code 1.116.0 和 1.142.0；真实上游服务和 Windows/macOS 界面不在该自动化测试范围内。
 
-`npm run test:agent-host` 加载微软 VS Code 1.149.0 固定 commit `fd90a6deb021003d28f232fd2199a70348aa3d28` 的真实 BYOK handler 和 Responses 转换源码，验证选项、回放、usage 和截断边界；不是手写的协议副本。首次仅从官方公开地址下载两个源码文件并校验固定 SHA-256，缓存到忽略的 `.tmp/agent-host-contract`，不上传项目内容。设置 `WEAVENET_AGENT_HOST_OFFLINE=1` 可复用缓存离线运行；缓存缺失、损坏、下载失败或契约变化均明确失败，不静默跳过。CI 与发布流程运行该检查，同一次集成 suite 的 RPC 和视觉检查复用一次已校验的契约装载，不跨运行缓存已执行代码，也不跳过缓存负例校验。真实宿主集成还会把生产 provider 输出经过这些转换后再续接，覆盖三协议输出上限、Claude 签名、Responses 加密 reasoning/phase、视觉缓存清空后的历史描述，以及截断只失败一次。此测试固定已核实的宿主源码，并不等同运行真实 SDK 或验证所有未来 VS Code 版本；该契约以 1.149.0 为准；不会用其他版本的源码冒充。
+`npm run test:agent-host` 加载微软 VS Code 1.149.0 固定提交 `fd90a6deb021003d28f232fd2199a70348aa3d28` 的 BYOK handler、Responses 转换和模型枚举依赖。首次从微软官方仓库下载五份源码，校验 SHA-256 后缓存到 `.tmp/agent-host-contract`。设置 `WEAVENET_AGENT_HOST_OFFLINE=1` 可离线验证。CI 向两个宿主任务分发已校验的源码，各任务加载前重新核验。
+
+测试覆盖模型可见性、输入和输出预算、推理档位变更、系统指令、工具结果图片、用量以及截断。示例模型预留 128K 输出，输入档位为 128K、384K 和 872K，对应 256K、512K 和 1M 总窗口。固定桥接实现的 `listModels()` 读取模型上限。独立 Agent Host 是否应用当前所选档位、何时压缩会话，取决于运行中的宿主和 SDK。
 
 `npm run benchmark` 编译后执行不联网的 CPU 基准，覆盖目录匹配、工具参数、文本计数与多轮 Claude 前缀校验；也可用 `node --expose-gc scripts/benchmark.cjs <out目录>` 测量已保存的构建。夹具生成和输出校验不计入耗时，预热 2 次，取 5 或 7 轮中位数。2026-10-19 在 Node 24.20.0 / Linux x64 / Ryzen 5 5600X 上，使用相同脚本比较目录与工具参数优化前后的结果：
 

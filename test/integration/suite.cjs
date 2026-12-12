@@ -176,8 +176,8 @@ const MOCK_DIRECTORY = {
     { id: 'mock-chat', context_length: 16384, max_completion_tokens: 8192, capabilities: { tool_calling: true } },
     { id: 'mock-claude', context_length: 16384, max_completion_tokens: 8192,
       capabilities: { tool_calling: true, reasoning: true, claude: { thinkingMode: 'manual', sampling: true, forcedToolChoice: true, automaticCaching: true } } },
-    { id: 'mock-responses', context_length: 1_008_192, max_completion_tokens: 8192,
-      capabilities: { tool_calling: true, reasoning: true, openai: { tokenCounting: true, strictTools: true } } },
+    { id: 'mock-responses', context_length: 1_008_192, max_completion_tokens: 128_000,
+      capabilities: { vision: true, tool_calling: true, reasoning: true, openai: { tokenCounting: true, strictTools: true } } },
   ],
 };
 
@@ -341,12 +341,14 @@ async function checkLiveRequestPaths(extension) {
       assert.ok(modelFor(suffix).id.startsWith('weavenet::'), `Catalog ids must be qualified by vendor and connection. ${catalogReport}`);
     }
     const longModel = modelFor('mock-responses');
-    assert.equal(longModel.maxOutputTokens, 8192);
+    assert.equal(longModel.maxOutputTokens, 128_000);
     assert.equal(longModel.maxInputTokens + longModel.maxOutputTokens, 1_000_000,
       'A discovered window above one million must reserve output inside the one-million-token ceiling.');
     const contextSize = longModel.configurationSchema?.properties.contextSize;
     assert.equal(contextSize?.type, 'number');
     assert.equal(contextSize.group, 'tokens');
+    assert.deepEqual(contextSize.enum, [128_000, 384_000, 872_000]);
+    assert.deepEqual(contextSize.enumItemLabels, ['256K', '512K', '1M']);
     assert.ok(contextSize.enum.length > 1 && contextSize.enum.every(value => Number.isSafeInteger(value) && value > 0));
     assert.ok(contextSize.enum.includes(512_000 - longModel.maxOutputTokens),
       'The 512K context choice must give the host an input budget with output already reserved.');
@@ -537,6 +539,7 @@ async function checkLiveRequestPaths(extension) {
 
     secrets.set(entries[0][0], 'live-key');
     const official = await require('./agentHostContract.cjs').loadOfficialAgentHost();
+    await require('./agentHostRpc.cjs').checkProviderBridge({ official, provider, model: longModel, recorded, token: source.token });
     await require('./rpc.cjs').checkRegisteredRequests({ provider, recorded, profiles, relayControl, official });
     await require('./vision.cjs').checkVisionReplayRequests({ extension, provider, recorded, profiles, official });
     assert.equal(requestTo('/v1/responses/input_tokens').length, 1,

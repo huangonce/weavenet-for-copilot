@@ -52,6 +52,9 @@ jobs:
           path: |
             .tmp/agent-host-contract/*/byokResponsesTranslation.ts
             .tmp/agent-host-contract/*/agentHostByokLmHandler.ts
+            .tmp/agent-host-contract/*/languageModels.ts
+            .tmp/agent-host-contract/*/agentHostByokLm.ts
+            .tmp/agent-host-contract/*/chatSessionsService.ts
           include-hidden-files: true
           if-no-files-found: error
 

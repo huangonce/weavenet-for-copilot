@@ -4,13 +4,78 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { loadOfficialAgentHost, responseFromParts, parseSseFrames, DEFAULT_CACHE } = require('./agentHostContract.cjs');
+const { loadOfficialAgentHost, responseFromParts, parseSseFrames, DEFAULT_CACHE, SOURCE_FILES } = require('./agentHostContract.cjs');
 const token = { isCancellationRequested: false };
 const vendor = 'weavenet';
 const model = 'fixture-model';
 
 // No credentials, extension activation or live model requests are needed.
 const official = loadOfficialAgentHost();
+
+test('official BYOK catalog distinguishes the full model window from picker input budgets', async () => {
+  const api = await official;
+  const inputs = [128_000, 384_000, 872_000];
+  const metadata = {
+    vendor, id: model, name: 'Fixture', isBYOK: true, maxInputTokens: 872_000, maxOutputTokens: 128_000,
+    capabilities: { vision: true, toolCalling: true },
+    configurationSchema: { properties: {
+      contextSize: { type: 'number', enum: inputs, default: inputs[0] },
+      reasoningEffort: { type: 'string', enum: ['low', 'high', 'max'], default: 'high' },
+    } },
+  };
+  assert.deepEqual(inputs.map(input => api.getModelContextWindowTotal(metadata, input)), [256_000, 512_000, 1_000_000]);
+  assert.equal(api.getModelContextWindowTotal({ ...metadata, maxContextWindowTokens: 400_000 }, inputs[1]), 400_000);
+  const models = await api.createHandler({ models: [metadata] }).listModels(token);
+  assert.deepEqual(models, [{
+    vendor, id: model, name: 'Fixture', modelIdentifier: `${vendor}/${model}`,
+    maxContextWindowTokens: 1_000_000, maxPromptTokens: 872_000, maxOutputTokens: 128_000,
+    supportsVision: true, supportedReasoningEfforts: ['low', 'high', 'max'], defaultReasoningEffort: 'high',
+  }]);
+});
+
+test('official discovery honors entitlement, per-group visibility and agent-host copies', async () => {
+  const api = await official;
+  const metadata = { vendor, id: model, isBYOK: true, name: 'Text', maxInputTokens: 16_384, maxOutputTokens: 4_096 };
+  const models = [
+    metadata,
+    { ...metadata, id: 'built-in', isBYOK: false },
+    { ...metadata, id: 'agent-copy', targetChatSessionType: 'agent-host-copilotcli' },
+    { ...metadata, identifier: `${vendor}/group/${model}` },
+    { ...metadata, id: 'hidden' },
+  ];
+  const hidden = new Set([`agent-host-copilotcli:${vendor}/group/${model}`, `${vendor}/hidden`]);
+  const listed = await api.createHandler({ models, hidden }).listModels(token);
+  assert.deepEqual(listed.map(entry => entry.modelIdentifier), [`${vendor}/${model}`]);
+  assert.equal(listed[0].supportsVision, false);
+  assert.equal(listed[0].supportedReasoningEfforts, undefined);
+  assert.deepEqual(await api.createHandler({ models, clientByokEnabled: false }).listModels(token), []);
+});
+
+test('official tool cap preserves previously called tools and the order of retained tools', async () => {
+  const api = await official;
+  const tools = Array.from({ length: 130 }, (_, i) => ({ type: 'function', name: `tool_${i}`, parameters: { type: 'object' } }));
+  const original = api.responsesRequestToBridge(vendor, { model, tools, input: [
+    { type: 'function_call', call_id: 'last', name: 'tool_129', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'last', output: 'ok' },
+  ] });
+  const { request, droppedToolNames } = api.capBridgeTools(original);
+  assert.equal(request.tools.length, 128);
+  assert.deepEqual(request.tools.map(tool => tool.name), [...tools.slice(0, 127), tools[129]].map(tool => tool.name));
+  assert.deepEqual(droppedToolNames, ['tool_127', 'tool_128']);
+});
+
+test('official handler forwards the caller token and turns a cancelled LM request into an error', async () => {
+  const api = await official;
+  const cancelled = { isCancellationRequested: true };
+  let received;
+  const handler = api.createHandler({ sendChatRequest: async (_id, _from, _messages, _options, current) => {
+    received = current;
+    throw new Error('synthetic cancellation');
+  } });
+  const result = await handler.chat(api.responsesRequestToBridge(vendor, { model, input: 'fixture' }), cancelled);
+  assert.equal(received, cancelled);
+  assert.deepEqual(result, { output: [], error: 'synthetic cancellation' });
+});
 
 test('real handler and Responses wire round trip reasoning, options, tools and vision', async () => {
   const api = await official;
@@ -124,14 +189,18 @@ test('the GitHub API fallback after 429 is still subject to the pinned digest', 
 
 test('offline cache remains fail-closed for absent and modified pinned sources', async () => {
   await official;
-  const root = path.resolve(DEFAULT_CACHE, '../contract-negative-tests');
-  await fs.mkdir(root, { recursive: true });
+  const root = await fs.mkdtemp(path.join(DEFAULT_CACHE, 'integrity-'));
   try {
     await assert.rejects(loadOfficialAgentHost({ cacheDir: root, offline: true }), /not cached/);
-    for (const name of ['byokResponsesTranslation', 'agentHostByokLmHandler']) {
-      await fs.writeFile(path.join(root, `${name}.ts`), '// changed contract');
+    for (const name of Object.keys(SOURCE_FILES)) {
+      await fs.copyFile(path.join(DEFAULT_CACHE, `${name}.ts`), path.join(root, `${name}.ts`));
     }
-    await assert.rejects(loadOfficialAgentHost({ cacheDir: root, offline: true }), /integrity mismatch/);
+    for (const name of Object.keys(SOURCE_FILES)) {
+      const file = path.join(root, `${name}.ts`);
+      await fs.writeFile(file, '// changed contract');
+      await assert.rejects(loadOfficialAgentHost({ cacheDir: root, offline: true }), new RegExp(`integrity mismatch: ${name}`));
+      await fs.copyFile(path.join(DEFAULT_CACHE, `${name}.ts`), file);
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

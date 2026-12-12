@@ -155,4 +155,54 @@ async function checkTruncatedRequests({ official, modelFor, recorded, token, rel
   } finally { relayControl.respond = undefined; }
 }
 
-module.exports = { checkAgentHostRegisteredRequests, createRegisteredModelHandler, toPublicPart, toInternalPart };
+// The public model caller cannot construct a System message on all hosts.
+// Exercise the provider DTO path separately, including the numeric system role.
+async function checkProviderBridge({ official, provider, model, recorded, token }) {
+  const metadata = { ...model, vendor: 'weavenet', id: model.id,
+    capabilities: { vision: model.capabilities.imageInput, toolCalling: model.capabilities.toolCalling } };
+  const handler = official.createHandler({ models: [metadata], modelId: model.id,
+    sendChatRequest: async (_identifier, _from, messages, options) => {
+      const request = messages.map(message => ({
+        role: message.role === official.ChatMessageRole.System ? 3 : message.role,
+        content: message.content.map(toPublicPart),
+      }));
+      const output = [];
+      await provider.provideLanguageModelChatResponse(model, request, {
+        ...options, modelConfiguration: options.configuration,
+      }, { report: part => output.push(toInternalPart(part)) }, token);
+      return { stream: (async function* () { yield* output; })(), result: Promise.resolve() };
+    } });
+  const [listed] = await handler.listModels(token);
+  assert.equal(listed.maxContextWindowTokens, 1_000_000);
+  assert.equal(listed.maxPromptTokens, 872_000);
+  assert.equal(listed.maxOutputTokens, 128_000);
+  assert.equal(listed.supportsVision, true);
+  const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const request = official.responsesRequestToBridge(metadata.vendor, {
+    model: model.id, instructions: 'Initial instructions', reasoning: { effort: 'high' },
+    input: [
+      { type: 'message', role: 'developer', content: 'More instructions' },
+      { type: 'message', role: 'user', content: 'Read the chart' },
+      { type: 'function_call', name: 'screenshot', call_id: 'screen', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'screen', output: [
+        { type: 'input_text', text: 'Chart' }, { type: 'input_image', image_url: image },
+      ] },
+      { type: 'configuration_update', reasoning: { effort: 'low' } },
+    ],
+  });
+  const before = recorded.length;
+  const result = await handler.chat(request, token);
+  assert.equal(result.error, undefined, result.error);
+  const posts = recorded.slice(before).filter(entry => entry.method === 'POST');
+  assert.equal(posts.length, 1);
+  const { input, reasoning } = posts[0].body;
+  assert.equal(reasoning.effort, 'low');
+  assert.equal(input[0].role, 'developer');
+  assert.equal(input[0].content, 'Initial instructions\n\nMore instructions');
+  const answer = input.findIndex(item => item.type === 'function_call_output' && item.call_id === 'screen');
+  assert.ok(answer > 0);
+  assert.equal(input[answer].output, 'Chart');
+  assert.equal(input[answer + 1].content[0].image_url, image);
+}
+
+module.exports = { checkAgentHostRegisteredRequests, createRegisteredModelHandler, toPublicPart, toInternalPart, checkProviderBridge };

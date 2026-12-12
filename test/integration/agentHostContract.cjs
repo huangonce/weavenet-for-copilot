@@ -20,6 +20,18 @@ const SOURCE_FILES = Object.freeze({
     path: 'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostByokLmHandler.ts',
     sha256: '030e2b1bf36fea015ac41569fdc6e3cd067dc83880288d01f3d75e0011e93cf3',
   },
+  languageModels: {
+    path: 'src/vs/workbench/contrib/chat/common/languageModels.ts',
+    sha256: '9adcdf70a3efac8ffc4eefbd7f60ea634309fcc48c04f7ba80fcc2f70e1dccee',
+  },
+  agentHostByokLm: {
+    path: 'src/vs/platform/agentHost/common/agentHostByokLm.ts',
+    sha256: '17ee0e69ff465282c455e2ea35ce4d883cb86d38b68855bdd40e71ad5dca592f',
+  },
+  chatSessionsService: {
+    path: 'src/vs/workbench/contrib/chat/common/chatSessionsService.ts',
+    sha256: '25b5f02efc9e3ee7e88d8add6df04f0f154338badd426ada51f98defd9601670',
+  },
 });
 const DEFAULT_CACHE = path.resolve(__dirname, '../../.tmp/agent-host-contract', COMMIT);
 const ChatMessageRole = Object.freeze({ System: 0, User: 1, Assistant: 2 });
@@ -106,6 +118,32 @@ function evaluate(name, source, imports) {
   return mod.exports;
 }
 
+// Compile only the specified pure declarations from the verified workbench
+// modules. Importing entire modules would initialize unrelated VS Code services.
+function officialFunctions(name, source, names) {
+  const file = ts.createSourceFile(`${name}.ts`, source, ts.ScriptTarget.Latest);
+  const functions = file.statements.filter(statement =>
+    ts.isFunctionDeclaration(statement) && names.includes(statement.name?.text));
+  assert.equal(functions.length, names.length, `Missing pinned helpers in ${name}`);
+  const helpers = evaluate(name, functions.map(statement => statement.getText(file)).join('\n'), {});
+  for (const key of names) assert.equal(typeof helpers[key], 'function', `Missing official export ${key}`);
+  return helpers;
+}
+
+function sessionTypes(source) {
+  const file = ts.createSourceFile('chatSessionsService.ts', source, ts.ScriptTarget.Latest);
+  const namespace = file.statements.find(statement => ts.isModuleDeclaration(statement) && statement.name.text === 'SessionType');
+  assert.ok(namespace?.body && ts.isModuleBlock(namespace.body), 'Missing official SessionType namespace');
+  for (const statement of namespace.body.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    const declaration = statement.declarationList.declarations.find(entry => entry.name.getText(file) === 'AgentHostCopilot');
+    if (!declaration) continue;
+    assert.ok(declaration.initializer && ts.isStringLiteral(declaration.initializer));
+    return { AgentHostCopilot: declaration.initializer.text };
+  }
+  assert.fail('Missing official SessionType.AgentHostCopilot');
+}
+
 function bufferServices() {
   return {
     decodeBase64: value => {
@@ -118,9 +156,13 @@ function bufferServices() {
 }
 
 async function loadOfficialAgentHost(options = {}) {
-  const [translationSource, handlerSource] = await Promise.all([
+  const [translationSource, handlerSource, modelsSource, byokSource, sessionsSource] = await Promise.all([
     sourceFile('byokResponsesTranslation', options), sourceFile('agentHostByokLmHandler', options),
+    sourceFile('languageModels', options), sourceFile('agentHostByokLm', options), sourceFile('chatSessionsService', options),
   ]);
+  const { getModelContextWindowTotal } = officialFunctions('languageModels', modelsSource, ['getModelContextWindowTotal']);
+  const byok = officialFunctions('agentHostByokLm', byokSource, ['getByokLmSelectionModelId', 'getByokLmAgentModelId']);
+  const SessionType = sessionTypes(sessionsSource);
   const translation = evaluate('byokResponsesTranslation', translationSource, {
     '../../../../base/common/buffer.js': bufferServices(),
   });
@@ -129,37 +171,42 @@ async function loadOfficialAgentHost(options = {}) {
     '../../../../../../base/common/lifecycle.js': { Disposable: class {} },
     '../../../../../../base/common/event.js': {},
     '../../../../../../base/common/buffer.js': bufferServices(),
-    '../../../../../../platform/agentHost/common/agentHostByokLm.js': {},
+    '../../../../../../platform/agentHost/common/agentHostByokLm.js': byok,
     '../../../../../../platform/contextkey/common/contextkey.js': { IContextKeyService: decorator },
     '../../../../../../platform/log/common/log.js': { ILogService: decorator },
     '../../../../../services/chat/common/chatEntitlementService.js': {
       IChatEntitlementService: decorator, ChatEntitlementContextKeys: { clientByokEnabled: { key: 'clientByokEnabled' } },
     },
-    '../../../common/languageModels.js': { ILanguageModelsService: decorator, ChatMessageRole, ChatImageMimeType },
-    '../../../common/chatSessionsService.js': {},
+    '../../../common/languageModels.js': { ILanguageModelsService: decorator, ChatMessageRole, ChatImageMimeType, getModelContextWindowTotal },
+    '../../../common/chatSessionsService.js': { SessionType },
   });
   for (const name of ['responsesRequestToBridge', 'bridgeResultToResponsesBody', 'bridgeResultToResponsesSseFrames']) {
     assert.equal(typeof translation[name], 'function', `Official contract export missing: ${name}`);
   }
-  for (const name of ['chat', '_toChatMessages', '_encodeReasoningMetadata', '_decodeReasoningMetadata', '_decodeUsage']) {
+  for (const name of ['chat', 'listModels', '_toChatMessages', '_encodeReasoningMetadata', '_decodeReasoningMetadata', '_decodeUsage']) {
     assert.equal(typeof AgentHostByokLmHandler.prototype[name], 'function', `Official handler method missing: ${name}`);
   }
 
-  function createHandler({ sendChatRequest, vendor = 'weavenet', modelId = 'fixture-model', warn = () => {} } = {}) {
-    assert.equal(typeof sendChatRequest, 'function', 'A synthetic model callback is required; no model/network service is supplied.');
+  function createHandler({
+    sendChatRequest = () => assert.fail('Expected model enumeration only'),
+    vendor = 'weavenet', modelId = 'fixture-model', warn = () => {},
+    models = [{ vendor, id: modelId, isBYOK: true }], hidden = new Set(), clientByokEnabled = true,
+  } = {}) {
+    const catalog = new Map(models.map(metadata => [metadata.identifier ?? `${metadata.vendor}/${metadata.id}`, metadata]));
     // Bypass constructor subscription/DI wiring only. Every chat, metadata,
     // message, usage and option conversion runs the original unmodified methods.
     const handler = Object.create(AgentHostByokLmHandler.prototype);
-    handler._chatEntitlementService = { clientByokEnabled: true };
+    handler._chatEntitlementService = { clientByokEnabled };
     handler._logService = { warn };
     handler._languageModelsService = {
-      lookupLanguageModel: identifier => identifier === `${vendor}/${modelId}` ? { isBYOK: true, vendor, id: modelId } : undefined,
-      getLanguageModelIds: () => [`${vendor}/${modelId}`],
+      lookupLanguageModel: identifier => catalog.get(identifier),
+      getLanguageModelIds: () => [...catalog.keys()],
+      isModelHidden: identifier => hidden.has(identifier),
       sendChatRequest,
     };
     return handler;
   }
-  return { ...translation, createHandler, ChatMessageRole, ChatImageMimeType, commit: COMMIT };
+  return { ...translation, createHandler, getModelContextWindowTotal, ChatMessageRole, ChatImageMimeType, commit: COMMIT };
 }
 
 function responseFromParts(parts, result = Promise.resolve()) {
