@@ -263,10 +263,19 @@ export class ConnectionRuntimeManager {
       this.resetRuntime(runtime);
       this.rebuildAggregates();
     }
+    const generation = runtime?.generation;
     await this.options.diagnosticsStore.deleteProfile(profileId);
-    await this.options.catalog.deleteProfile(profileId);
-    if (!runtime) return;
+    if (!runtime) {
+      if (!this.runtimes.has(profileId)) await this.options.catalog.deleteProfile(profileId);
+      return;
+    }
+    if (this.runtimes.get(profileId) !== runtime || runtime.generation !== generation) return;
+    // Rewrapping a UUID key or removing its legacy copy also fires this event.
+    // Restore only the current credential's HMAC-bound directory before pruning.
     await this.requestConnectionRefresh(runtime, false);
+    if (this.runtimes.get(profileId) === runtime && runtime.generation === generation && runtime.artifactRevision) {
+      await this.options.catalog.deleteProfile(profileId, runtime.artifactRevision);
+    }
   }
 
   private resetRuntime(runtime: ConnectionRuntime): void {
@@ -381,6 +390,7 @@ export class ConnectionRuntimeManager {
       runtime.models = [];
       runtime.directory = [];
       await this.options.catalog.deleteProfile(profile.id);
+      if (!this.isCurrentRuntime(runtime, generation, revision)) return;
       runtime.resolved = true;
       runtime.phase = 'keyMissing';
       runtime.message = 'API key required.';

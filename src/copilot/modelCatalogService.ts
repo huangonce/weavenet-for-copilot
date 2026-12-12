@@ -24,8 +24,8 @@ export class ModelCatalogService {
     try { await this.snapshotStore.update(profileId, revision, directory); }
     catch (error) { this.debug(getConfig(), `[models] connection=${profileId}, snapshot persist failed: ${formatLogError(error)}`); }
   }
-  async deleteProfile(profileId: string): Promise<void> {
-    try { await this.snapshotStore.deleteProfile(profileId); }
+  async deleteProfile(profileId: string, keepRevision?: string): Promise<void> {
+    try { await this.snapshotStore.deleteProfile(profileId, keepRevision); }
     catch (error) { this.debug(getConfig(), `[models] connection=${profileId}, snapshot clear failed: ${formatLogError(error)}`); }
   }
   async clearAll(): Promise<void> {

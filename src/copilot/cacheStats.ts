@@ -1,8 +1,10 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type * as vscode from 'vscode';
 import type { ExtensionConfig } from '../config/config';
 import type { RelayProtocol } from '../relay/types';
 import { t } from '../l10n';
+import { canonicalRelayHeaders } from '../relay/headers';
+import { normalizeRelayBaseUrl } from '../relay/url';
 
 const MAX_GROUPS = 128;
 
@@ -13,6 +15,7 @@ export interface CacheUsage {
 }
 
 interface Group {
+  route: number;
   connection: string;
   model: string;
   protocol: RelayProtocol;
@@ -31,15 +34,22 @@ interface Group {
 /** No request bodies, credentials, URLs or per-request history are retained. */
 export class CacheStats {
   private readonly groups = new Map<string, Group>();
+  private readonly key = randomBytes(32);
+  private nextRoute = 1;
 
   record(
-    config: Pick<ExtensionConfig, 'profileId' | 'profileName'>,
+    config: Pick<ExtensionConfig, 'profileId' | 'profileName'> & Partial<Pick<ExtensionConfig, 'baseUrl' | 'requestHeaders'>>,
     model: Pick<vscode.LanguageModelChatInformation, 'id' | 'name'>,
     protocol: RelayProtocol,
     { inputTotal, cacheRead, cacheWrite }: CacheUsage,
+    credential?: string,
   ): void {
-    const id = createHash('sha256').update(JSON.stringify([config.profileId, model.id, protocol])).digest('hex');
+    const endpoint = config.baseUrl && normalizeRelayBaseUrl(config.baseUrl);
+    const id = createHmac('sha256', this.key).update(JSON.stringify([
+      config.profileId, endpoint, canonicalRelayHeaders(config.requestHeaders ?? {}), credential, model.id, protocol,
+    ])).digest('hex');
     const group = this.groups.get(id) ?? {
+      route: this.nextRoute++,
       connection: '', model: '', protocol, requests: 0, reportedReads: 0, reportedReadTokens: 0, hits: 0,
       paired: 0, input: 0, hitInput: 0, read: 0, reportedWrites: 0, written: 0,
     };
@@ -78,7 +88,7 @@ export class CacheStats {
       const matchedRead = group.paired ? group.read : unavailable;
       return {
         label: group.model,
-        description: `${group.connection} · ${protocol}`,
+        description: `${group.connection} #${group.route} · ${protocol}`,
         detail: t('Request hits {0} · Input reuse {1} · Reuse on hits {2}', requestRate, overallReuse, hitReuse),
         summary: [
           t('Successful requests: {0}', group.requests),

@@ -49,12 +49,12 @@ export function editStoredProfile(source: Record<string, unknown>, previous: Con
   return result;
 }
 
-/** Match duplicate declarations in their original order. Opaque entries were
+/** Reserve unchanged declarations before matching edits. Opaque entries were
  * hidden from the editor, so an edit must never be interpreted as their removal. */
 function mergeEditedModels(raw: unknown, profile: ConnectionProfile, models: ConfiguredModel[]): unknown[] {
   if (!Array.isArray(raw)) return models;
   const keyOf = (model: ConfiguredModel) => JSON.stringify([model.id, model.apiType]);
-  const known = new Map<string, Array<{ original: object; visible: ConfiguredModel }>>();
+  const known = new Map<string, Array<{ original: object; visible: ConfiguredModel; signature: string }>>();
   const hidden = new Map<number, unknown>();
   for (const [index, original] of (raw as unknown[]).entries()) {
     const visible = normalizeConnectionProfiles([{ ...profile, models: [original] }])[0]?.models?.[0];
@@ -64,11 +64,20 @@ function mergeEditedModels(raw: unknown, profile: ConnectionProfile, models: Con
     }
     const key = keyOf(visible);
     const entries = known.get(key) ?? [];
-    entries.push({ original, visible });
+    entries.push({ original, visible, signature: JSON.stringify(visible) });
     known.set(key, entries);
   }
-  const result: unknown[] = models.map(model => {
-    const entry = known.get(keyOf(model))?.shift();
+  // Deleting or moving an earlier duplicate must not transfer its opaque
+  // metadata to a later one. Preserve occurrence order for identical matches.
+  const exact = models.map(model => {
+    const entries = known.get(keyOf(model));
+    if (!entries) return undefined;
+    const signature = JSON.stringify(model);
+    const index = entries.findIndex(entry => entry.signature === signature);
+    return index < 0 ? undefined : entries.splice(index, 1)[0];
+  });
+  const result: unknown[] = models.map((model, index) => {
+    const entry = exact[index] ?? known.get(keyOf(model))?.shift();
     return entry ? patchVisibleFields(entry.original, entry.visible, model) : model;
   });
   for (const [index, value] of hidden) result.splice(index, 0, value);

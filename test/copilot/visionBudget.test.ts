@@ -188,6 +188,58 @@ describe('vision cache budgets and stable history', () => {
     name: undefined,
   });
 
+  it('refreshes a clipped caption for a larger window and preserves the earlier turn verbatim', async () => {
+    const cache = new visionProxy.VisionDescriptionCache();
+    const describe = vi.fn().mockResolvedValue('x'.repeat(1_900) + ' E42');
+    const getDescriber = vi.fn().mockResolvedValue({ identity: { vendor: 'external', id: 'vision' }, describe });
+    const target = { vendor: 'weavenet', id: 'same-target' };
+    const first = await visionProxy.resolveVisionProxyMessages(snapshotChatRequest([sourceMessage()]), config, target,
+      token, cache, getDescriber, { maxInputTokens: 512 });
+    cache.commitAll(first.pendingCacheWrites);
+    expect(first.replayEntries[0].text).not.toContain('E42');
+    const next = snapshotChatRequest([sourceMessage(), assistant(first.replayEntries), sourceMessage()]);
+    const options = { maxInputTokens: 128_000, replayEntries: collectVisionReplayEntries(next, identity) };
+    const second = await visionProxy.resolveVisionProxyMessages(next, config, target, token, cache, getDescriber, options);
+    cache.commitAll(second.pendingCacheWrites);
+    expect(second.messages.messages[0]).toEqual(first.messages.messages[0]);
+    expect(second.replayEntries[1].text).toContain('E42');
+    const repeated = await visionProxy.resolveVisionProxyMessages(next, config, target, token, cache, getDescriber, options);
+    expect(repeated.replayEntries).toEqual(second.replayEntries);
+    expect(describe.mock.calls.map(([request]) => request.maxTokens)).toEqual([128, 1024]);
+  });
+
+  it('reuses a complete short caption when the budget grows', async () => {
+    const cache = new visionProxy.VisionDescriptionCache();
+    const describe = vi.fn().mockResolvedValue('Error E42.');
+    const getDescriber = vi.fn().mockResolvedValue({ identity: { vendor: 'external', id: 'vision' }, describe });
+    const source = snapshotChatRequest([sourceMessage()]);
+    const target = { vendor: 'weavenet', id: 'same-target' };
+    const first = await visionProxy.resolveVisionProxyMessages(source, config, target, token, cache, getDescriber, { maxInputTokens: 512 });
+    cache.commitAll(first.pendingCacheWrites);
+    const second = await visionProxy.resolveVisionProxyMessages(source, config, target, token, cache, getDescriber, { maxInputTokens: 128_000 });
+    expect(second.replayEntries).toEqual(first.replayEntries);
+    expect(describe).toHaveBeenCalledOnce();
+  });
+
+  it('isolates concurrent caption budgets and prevents late narrow writes from downgrading the cache', async () => {
+    const cache = new visionProxy.VisionDescriptionCache();
+    const describe = vi.fn(({ maxTokens }: { maxTokens: number }) => Promise.resolve(`${maxTokens} ` + 'x'.repeat(8_000)));
+    const getDescriber = vi.fn().mockResolvedValue({ identity: { vendor: 'external', id: 'vision' }, describe });
+    const source = snapshotChatRequest([sourceMessage()]);
+    const resolve = (maxInputTokens: number) => visionProxy.resolveVisionProxyMessages(source, config,
+      { vendor: 'weavenet', id: 'same-target' }, token, cache, getDescriber, { maxInputTokens });
+    const [small, large] = await Promise.all([resolve(512), resolve(128_000)]);
+    expect(small.replayEntries[0].text).toContain('128 ');
+    expect(large.replayEntries[0].text).toContain('1024 ');
+    cache.commitAll(large.pendingCacheWrites);
+    cache.commitAll(small.pendingCacheWrites);
+    const current = await resolve(128_000);
+    expect(current.replayEntries).toEqual(large.replayEntries);
+    expect(describe).toHaveBeenCalledTimes(2);
+    expect(cache.flightCount).toBe(0);
+    expect(cache.entryCount).toBe(1);
+  });
+
   it.each(['large', 'small'])('fits a current cache hit to 512 input tokens on target %s without another vision request', async targetId => {
     const cache = new visionProxy.VisionDescriptionCache();
     const describe = vi.fn().mockResolvedValue('汉'.repeat(8_000));

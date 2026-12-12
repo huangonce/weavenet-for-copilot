@@ -12,6 +12,7 @@ import type { CanonicalChatRequestSnapshot, CanonicalChatResponseOptions } from 
 import type { RoutedModel } from '../relay/types';
 
 interface ResponseLifecycleContext {
+  readonly apiKey?: string;
   readonly config: ExtensionConfig;
   readonly model: vscode.LanguageModelChatInformation;
   readonly progress: vscode.Progress<vscode.LanguageModelResponsePart>;
@@ -53,7 +54,7 @@ export async function runResponseLifecycle(
     output.flush();
     reportUsage();
     diagnostics.complete();
-    cacheStats.record(config, model, protocol, diagnostics.getCacheUsage());
+    cacheStats.record(config, model, protocol, diagnostics.getCacheUsage(), context.apiKey);
   } catch (error) {
     if (token.isCancellationRequested) {
       output.discard();

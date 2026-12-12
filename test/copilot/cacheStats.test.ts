@@ -14,7 +14,7 @@ describe('in-memory cache usage', () => {
     stats.record(config, model, 'Responses', { inputTotal: 2, cacheRead: 3 });
     const [entry] = stats.items();
     expect(entry.label).toBe('[WN] Astra');
-    expect(entry.description).toBe('Work · Responses');
+    expect(entry.description).toBe('Work #1 · Responses');
     expect(entry.detail).toContain('66.67%');
     expect(entry.detail).toContain('22.50%');
     expect(entry.detail).toContain('90.00%');
@@ -24,6 +24,22 @@ describe('in-memory cache usage', () => {
     expect(entry.summary).toContain('10 tokens across 3 requests');
     expect(entry.summary).toContain('reads 2, input/read pairs 3, writes 2');
     expect(JSON.stringify(entry)).not.toMatch(/private-profile-id|internal-picker-id/);
+  });
+
+  it('isolates changed endpoints, tenants and credentials and merges equivalent URLs', () => {
+    const stats = new CacheStats();
+    const route = { ...config, baseUrl: 'https://a.example.test/v1' };
+    const usage = { inputTotal: 100, cacheRead: 90 };
+    stats.record(route, model, 'Responses', usage, 'private-one');
+    stats.record({ ...route, baseUrl: `${route.baseUrl}/` }, model, 'Responses', usage, 'private-one');
+    stats.record({ ...route, baseUrl: 'https://b.example.test/v1' }, model, 'Responses', { inputTotal: 100, cacheRead: 0 }, 'private-one');
+    stats.record(route, model, 'Responses', usage, 'private-two');
+    stats.record({ ...route, requestHeaders: { 'X-Tenant': 'fixture' } }, model, 'Responses', usage, 'private-one');
+    const items = stats.items();
+    expect(items).toHaveLength(4);
+    expect(items[3].summary).toContain('180 / 200');
+    expect(items[2].detail).toContain('0.00%');
+    expect(JSON.stringify(items)).not.toMatch(/private-|example\.test|fixture/);
   });
 
   it('distinguishes missing counts from zero reads or writes and isolates protocols and profiles', () => {

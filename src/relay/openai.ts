@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CancellationToken } from 'vscode';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
 import { fetchWithResponseTimeout, MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES, readRelayErrorResponse, readResponseText, readSseStream, responseDiagnosticsMetadata } from './http';
+import type { RelayErrorResponse } from './http';
 import type { ChatRequest, OpenAIFullResponse, StreamCallbacks, StreamChunk, ToolCall } from './types';
 import { relayEndpointUrl } from './url';
 
@@ -48,7 +49,7 @@ export async function streamOpenAIChatCompletion(
     );
     if (!response.ok) {
       const failure = await readRelayErrorResponse(response, options.streamIdleTimeoutMs, token);
-      if (currentRequest.stream && isStreamingUnsupported(response.status, response.statusText, failure.body)) {
+      if (currentRequest.stream && isStreamingUnsupported(failure)) {
         currentRequest = { ...request, stream: false, stream_options: undefined };
         continue;
       }
@@ -416,9 +417,33 @@ function extractText(value: string | Array<{ text?: string }> | null | undefined
   return text || undefined;
 }
 
-function isStreamingUnsupported(status: number, statusText: string, body: string): boolean {
-  if (![400, 404, 415, 422, 501].includes(status)) return false;
-  const detail = `${statusText} ${body}`.toLowerCase();
-  return /\b(stream|streaming|sse|event-stream)\b/.test(detail) &&
-    /\b(unsupported|not supported|invalid|disabled|not allowed|unrecognized|unknown)\b/.test(detail);
+function isStreamingUnsupported({ error, body }: RelayErrorResponse): boolean {
+  if (![400, 404, 415, 422, 501].includes(error.status)) return false;
+  if (error.responseKind === 'text') return rejectsStreaming(body);
+  if (error.responseKind !== 'json') return false;
+
+  // A second generation POST requires a rejection of streaming itself. Never
+  // match unrelated fields, echoed request data or HTTP reason phrases.
+  let payload: unknown;
+  try { payload = JSON.parse(body); }
+  catch { return false; }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const envelope = payload as Record<string, unknown>;
+  const detail = envelope.error && typeof envelope.error === 'object'
+    ? envelope.error as Record<string, unknown> : envelope;
+  if (detail.param != null && detail.param !== 'stream') return false;
+  const code = error.upstreamCode?.toLowerCase();
+  if (code === 'streaming_not_supported' || code === 'stream_not_supported' || code === 'unsupported_streaming') return true;
+  if (detail.param === 'stream' && (code === 'unsupported_parameter' || code === 'unsupported_value'
+    || code === 'unknown_parameter' || code === 'unrecognized_parameter')) return true;
+  return rejectsStreaming(typeof envelope.error === 'string' ? envelope.error : detail.message ?? detail.detail);
+}
+
+function rejectsStreaming(message: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  const text = message.trim().toLowerCase().replace(/['"`]/g, '').replace(/\s+/g, ' ');
+  return /^(?:the )?(?:stream(?:ing)?|sse|(?:text\/)?event-stream)(?:=true| (?:mode|parameter|requests?))?(?: is| are)? (?:unsupported|not supported|disabled|not allowed)\b/.test(text)
+    || /^(?:(?:this|the) )?(?:model|endpoint|server|relay) (?:does not|doesnt) support (?:stream(?:ing)?|sse|(?:text\/)?event-stream)(?:[.!,:;]|$| (?:requests?|responses?)\b)/.test(text)
+    || /^(?:unsupported|unknown|unrecognized) (?:request )?(?:parameter|field|argument|option):? stream(?:[.!,:;](?: |$)|$| is not supported\b)/.test(text)
+    || /^(?:unsupported (?:streaming|sse|(?:text\/)?event-stream)|stream must be false)(?:[.!,:;]|$)/.test(text);
 }

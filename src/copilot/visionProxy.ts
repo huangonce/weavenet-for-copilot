@@ -108,6 +108,7 @@ interface VisionResolutionOptions {
 export interface VisionDescriptionCacheWrite {
   readonly key: string;
   readonly visionText: string;
+  readonly truncatedAtTokens?: number;
   readonly lease?: VisionDescriptionLease;
 }
 
@@ -120,6 +121,7 @@ export interface VisionDescriptionCacheOptions {
 
 interface VisionDescriptionCacheEntry {
   readonly visionText: string;
+  readonly truncatedAtTokens?: number;
   readonly bytes: number;
   readonly expiresAt: number;
 }
@@ -205,13 +207,14 @@ export class VisionDescriptionCache {
     return this.activeWorks;
   }
 
-  get(key: string): string | undefined {
+  get(key: string, requestedTokens = 0): string | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     if (entry.expiresAt <= this.now()) {
       this.delete(key, entry);
       return undefined;
     }
+    if (entry.truncatedAtTokens !== undefined && requestedTokens > entry.truncatedAtTokens) return undefined;
     this.entries.delete(key);
     this.entries.set(key, entry);
     return entry.visionText;
@@ -227,9 +230,13 @@ export class VisionDescriptionCache {
 
       this.removeExpired();
       const previous = this.entries.get(write.key);
+      // A narrow request can finish after a wider one. Keep the most reusable caption.
+      if (previous && write.truncatedAtTokens !== undefined
+        && (previous.truncatedAtTokens === undefined || previous.truncatedAtTokens > write.truncatedAtTokens)) return;
       if (previous) this.delete(write.key, previous);
       this.entries.set(write.key, {
         visionText: write.visionText,
+        truncatedAtTokens: write.truncatedAtTokens,
         bytes,
         expiresAt: this.now() + this.ttlMs,
       });
@@ -683,8 +690,8 @@ export async function resolveVisionProxyMessages(
         ? { text: value, description, tokens } : undefined;
     };
     const current = currentIndexes.has(index);
-    const cached = parse(key ? cache.get(key) : undefined);
-    const stored = current ? undefined : parse(carried) ?? cached;
+    const cached = (budget?: number) => parse(key ? cache.get(key, budget) : undefined);
+    const stored = current ? undefined : parse(carried) ?? cached();
     return { group, prompt, key, replayKey, stored, cached, markerTokens, current };
   }));
   const all = plans.flat();
@@ -716,8 +723,9 @@ export async function resolveVisionProxyMessages(
           if (!truncateVisionDescription('…', budget, frameVisionDescription)) {
             throw new VisionProxyError('There is not enough input context for an image description. Reduce the conversation or choose a model with a larger context window.');
           }
-          if (plan.cached) {
-            text = truncateVisionDescription(plan.cached.description, budget, formatVisionDescription);
+          const cached = plan.cached(budget);
+          if (cached) {
+            text = truncateVisionDescription(cached.description, budget, formatVisionDescription);
             replayed = true;
             visionModel = configuredVisionModel;
           } else {
@@ -735,7 +743,8 @@ export async function resolveVisionProxyMessages(
             const key = plan.key!;
             let described: VisionDescriptionResult;
             try {
-              described = await cache.describeOnce(key, token, sharedToken => describer!.describe({
+              // The generation prompt and stream cutoff depend on this budget.
+              described = await cache.describeOnce(`${key}:${budget}`, token, sharedToken => describer!.describe({
                 prompt: plan.prompt,
                 images: plan.group.images.map(image => new vscode.LanguageModelDataPart(dataPartBytes(image), image.mimeType)),
                 token: sharedToken,
@@ -746,7 +755,8 @@ export async function resolveVisionProxyMessages(
               throw new VisionProxyError('The configured vision model could not describe the image. Check model access, quota, and the WeaveNet vision proxy setting.');
             }
             text = truncateVisionDescription(described.description, budget, formatVisionDescription);
-            pendingCacheWrites.push({ key, visionText: text, lease: described.lease });
+            const truncatedAtTokens = text === formatVisionDescription(described.description.trim()) ? undefined : budget;
+            pendingCacheWrites.push({ key, visionText: text, lease: described.lease, truncatedAtTokens });
             if (token.isCancellationRequested) throw new vscode.CancellationError();
             if (!described.description.trim()) {
               throw new VisionProxyError('The configured vision model returned no image description. Choose another vision model and try again.');

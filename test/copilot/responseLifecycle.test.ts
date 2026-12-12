@@ -81,7 +81,7 @@ describe.each(variants)('$apiType response lifecycle', ({ apiType, protocol, met
     else await expect(provide(current)).rejects.toBeInstanceOf(Error);
     if (outcome === 'completed') {
       expect(stats).toHaveBeenCalledExactlyOnceWith(current.config, current.model, protocol,
-        { inputTotal: 120, cacheRead: 60, cacheWrite: 20 });
+        { inputTotal: 120, cacheRead: 60, cacheWrite: 20 }, current.apiKey);
     } else expect(stats).not.toHaveBeenCalled();
     const usageParts = current.parts.filter((part): part is vscode.LanguageModelDataPart =>
       part instanceof vscode.LanguageModelDataPart && part.mimeType === 'usage');

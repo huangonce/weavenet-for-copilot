@@ -784,6 +784,36 @@ apiType: 'chat-completions' as const }] });
     expect(dispose).toHaveBeenCalledTimes(token.onCancellationRequested.mock.calls.length);
   });
 
+  it.each(['uuid', 'name'])('restores the offline catalog after %s credential migration and isolates a rotation', async kind => {
+    const globalState = new InMemoryMemento();
+    const secrets = new InMemorySecrets();
+    const profile: ConnectionProfile = { ...WORK_PROFILE, apiType: 'chat-completions' };
+    const options = { profiles: [profile], globalState, secrets, configValues: { modelMetadataEnabled: false } };
+    const { provider } = providerFixture(options);
+    const revision = catalogArtifactRevision(getConfig(profile), 'work-key', TEST_ARTIFACT_PEPPER);
+    const saved = `${MODEL_SNAPSHOT_KEY_PREFIX}${WORK_ID}.${revision}`;
+    globalState.values.set(saved, { schemaVersion: MODEL_SNAPSHOT_SCHEMA_VERSION, profileId: WORK_ID,
+      catalogRevision: revision, savedAt: Date.now(), directory: [
+        { id: 'offline-model', pickerId: 'offline-model', upstreamId: 'offline-model', apiType: 'chat-completions' },
+      ] });
+    secrets.values.set(kind === 'uuid' ? keyFor(WORK_ID) : `${RELAY_API_KEY_SECRET}.profile.${profile.name}`, 'work-key');
+    vi.spyOn(RelayClient.prototype, 'listModels').mockRejectedValue(new Error('offline'));
+    await provider.migrateRelayKeys([profile]);
+    await provider.refreshModels();
+    await vi.waitFor(() => expect(provider.getConnectionStatus()).toMatchObject({ phase: 'degraded', modelCount: 1 }));
+    expect(globalState.get(saved)).toBeDefined();
+
+    const reopened = providerFixture(options).provider;
+    await reopened.refreshModels();
+    expect(reopened.getConnectionStatus()).toMatchObject({ phase: 'degraded', modelCount: 1 });
+    await reopened.storeRelayKey(profile, 'different-key');
+    expect(reopened.getConnectionStatus().modelCount).toBe(0);
+    await vi.waitFor(() => {
+      expect(reopened.getConnectionStatus()).toMatchObject({ phase: 'error', modelCount: 0 });
+      expect(globalState.get(saved)).toBeUndefined();
+    });
+  });
+
   it('clears persisted model snapshots when the API key is removed', async () => {
     const globalState = new InMemoryMemento();
     const { provider, secrets } = providerFixture({ globalState, secrets: new InMemorySecrets() });

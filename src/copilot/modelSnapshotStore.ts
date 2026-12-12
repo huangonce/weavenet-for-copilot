@@ -45,11 +45,12 @@ export class ModelSnapshotStore {
     });
   }
 
-  async deleteProfile(profileId: string): Promise<void> {
+  async deleteProfile(profileId: string, keepRevision?: string): Promise<void> {
     await this.enqueue(async () => {
       const prefix = `${MODEL_SNAPSHOT_KEY_PREFIX}${profileId}.`;
       const legacy = new Set(legacySnapshotKeys(this.state, profileId));
-      await Promise.all(this.state.keys().filter(key => key.startsWith(prefix) || legacy.has(key)).map(key => this.state.update(key, undefined)));
+      const keys = this.state.keys().filter(key => key.startsWith(prefix) || legacy.has(key));
+      await Promise.all(keys.filter(key => !keepRevision || !key.endsWith(`.${keepRevision}`)).map(key => this.state.update(key, undefined)));
     });
   }
 

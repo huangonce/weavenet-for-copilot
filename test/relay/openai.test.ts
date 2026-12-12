@@ -502,6 +502,52 @@ describe('OpenAI response parsing', () => {
     expect(cb.onContent).toHaveBeenCalledWith('fallback');
   });
 
+  it.each([
+    { error: { code: 'unsupported_parameter', param: 'stream' } },
+    { error: { code: 'streaming_not_supported' } },
+    { error: { message: "Unsupported parameter: 'stream' is not supported with this model." } },
+    { error: 'This model does not support streaming.' },
+    { message: 'This model does not support streaming responses.' },
+    { detail: 'SSE disabled' },
+    { message: 'stream must be false' },
+  ])('allows one explicit stream compatibility fallback: %j', async body => {
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 400, headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: 'answer' } }] })));
+    const request = { model: 'fixture', messages: [], stream: true, stream_options: { include_usage: true as const } };
+    await streamOpenAIChatCompletion({
+      baseUrl: 'https://relay.example.test/v1', headers: {}, requestTimeoutMs: 100, streamIdleTimeoutMs: 100,
+    }, request, callbacks());
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ model: 'fixture', messages: [], stream: false });
+  });
+
+  it.each([
+    { body: JSON.stringify({ error: { message: 'Unknown model', param: 'model' }, request: { stream: true } }) },
+    { body: JSON.stringify({ error: { message: 'Invalid API key for streaming requests' } }) },
+    { body: JSON.stringify({ error: { code: 'unsupported_parameter', param: 'stream_options', message: 'streaming is unsupported' } }) },
+    { body: JSON.stringify({ error: { code: 'invalid_value', param: 'stream', message: 'Invalid value for stream, expected a boolean' } }) },
+    { body: JSON.stringify({ error: { message: 'Invalid tool argument' }, help: 'Streaming is disabled' }) },
+    { body: 'Unknown parameter: stream.options' },
+    { body: 'Unsupported parameter: stream options' },
+    { body: 'Unsupported streaming options for this request' },
+    { body: 'Invalid tool schema in stream' },
+    { body: 'Model does not support streaming options' },
+    { body: 'streaming is not supported', status: 429 },
+    { body: 'streaming is not supported', status: 500 },
+    { body: 'streaming is not supported', contentType: 'text/html' },
+    { body: '{"error":{"message":"Streaming is unsupported', contentType: 'application/json' },
+    { body: 'Invalid request', statusText: 'Streaming' },
+  ])('preserves one POST and the original error for %j', async ({ body, status = 400, statusText, contentType }) => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, {
+      status, statusText, headers: { 'content-type': contentType ?? 'text/plain' },
+    }));
+    await expect(streamOpenAIChatCompletion({
+      baseUrl: 'https://relay.example.test/v1', headers: {}, requestTimeoutMs: 100, streamIdleTimeoutMs: 100,
+    }, { model: 'fixture', messages: [], stream: true }, callbacks())).rejects.toMatchObject({ status });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('does not repeat the explicit streaming fallback when the second request also fails', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response('streaming is not supported', { status: 422 }));

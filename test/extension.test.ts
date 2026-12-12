@@ -443,6 +443,27 @@ describe('connection mutation queue', () => {
     ]);
   });
 
+  it.each([
+    { names: ['second'], expected: [2] },
+    { names: ['second', 'first'], expected: [2, 1] },
+    { names: ['edited', 'first'], expected: [2, 1] },
+    { names: ['new', 'first', 'second'], expected: [undefined, 1, 2] },
+  ])('keeps hidden fields attached to matching duplicate overrides after editing $names', async ({ names, expected }) => {
+    const original = { ...WORK_PROFILE, models: [
+      { id: 'same', name: 'first', extra: 1 },
+      { id: 'same', name: 'second', extra: 2 },
+    ] };
+    const config = configurationFixture([original]);
+    pickProfile(getProfileConfiguration().profiles[0]);
+    vi.spyOn(vscode.window, 'showInputBox')
+      .mockResolvedValueOnce(WORK_PROFILE.name)
+      .mockResolvedValueOnce(WORK_PROFILE.baseUrl)
+      .mockResolvedValueOnce('{}')
+      .mockResolvedValueOnce(JSON.stringify(names.map(name => ({ id: 'same', name }))));
+    await editConnection(providerFixture());
+    expect(config.profiles[0].models).toEqual(names.map((name, i) => ({ id: 'same', name, extra: expected[i] })));
+  });
+
   it('edits a connection while preserving its UUID and key identity', async () => {
     const config = configurationFixture([WORK_PROFILE]);
     const provider = providerFixture();
