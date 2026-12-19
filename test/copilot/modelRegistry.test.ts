@@ -19,6 +19,34 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('explicit connection API routing', () => {
+  it('keeps malformed and conflicting IDs out of the picker without losing valid Unicode routes', async () => {
+    const config = { ...getConfig({ ...PROFILE, apiType: 'responses',
+      models: [{ id: 'broken\ud800' }, { id: '模型😀', apiType: 'messages' }, { id: '模型😀' }],
+      excludeModels: ['^blocked$'] }), modelMetadataEnabled: false };
+    vi.spyOn(RelayClient.prototype, 'listModels').mockResolvedValue({ data: [
+      { id: 'relay\udc00' }, { id: '模型😀', capabilities: { vision: true } },
+    ] });
+    const { models, directory } = await loadAllModels(config, 'key', () => {});
+    expect(models.map(model => model.pickerId)).toEqual(['模型😀::messages', '模型😀::responses']);
+    const stale = { ...toRoutedModel({ id: 'allowed' }, 'responses'), upstreamId: 'blocked' };
+    expect(assembleModelCatalog(config, [stale, ...directory])).toEqual(models);
+  });
+
+  it('preserves duplicate metadata and per-protocol ordering without fixed declarations', () => {
+    const config = { ...getConfig(PROFILE), modelMetadataEnabled: false };
+    const directory = [
+      toRoutedModel({ id: 'z', context_length: 8192, capabilities: { vision: true } }, 'responses'),
+      toRoutedModel({ id: 'a' }, 'messages'),
+      toRoutedModel({ id: 'z', capabilities: { tool_calling: true } }, 'messages'),
+      toRoutedModel({ id: 'z', name: 'New label', capabilities: { vision: false } }, 'responses'),
+    ];
+    const result = assembleModelCatalog(config, directory);
+    expect(result.map(model => model.pickerId)).toEqual(['a', 'z::messages', 'z::responses']);
+    expect(result[1]).toMatchObject({ toolCalling: true });
+    expect(result[2]).toMatchObject({ contextWindow: 8192, name: 'New label', imageInput: false });
+    expect(directory[0].imageInput).toBe(true);
+  });
+
   it.each(['chat-completions', 'responses', 'messages'] as const)('only reads /models when refreshing %s connections', async (apiType) => {
     const config = getConfig({ ...PROFILE, apiType });
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({

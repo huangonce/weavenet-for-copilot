@@ -1214,6 +1214,23 @@ describe('explicit input token diagnostics', () => {
     expect(count).not.toHaveBeenCalled();
   });
 
+  it('blocks both request paths when a secret changes before its notification arrives', async () => {
+    const { provider, secrets, counted } = await countingProvider();
+    const count = vi.spyOn(RelayClient.prototype, 'countResponsesInputTokens').mockResolvedValue(9);
+    const stream = vi.spyOn(RelayClient.prototype, 'streamResponses').mockResolvedValue(undefined);
+    const chat = () => provider.provideLanguageModelChatResponse(counted,
+      [vscode.LanguageModelChatMessage.User('hello')], { toolMode: vscode.LanguageModelChatToolMode.Auto }, { report() {} }, token);
+    secrets.values.set(keyFor(WORK_ID), 'rotated');
+    await expect(provider.compareInputTokenCount(counted.id, 'sample', token)).rejects.toMatchObject({ code: 'NotFound' });
+    await expect(chat()).rejects.toMatchObject({ code: 'NotFound' });
+    expect(count).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+
+    await provider.refreshModels('invalidate');
+    await expect(provider.compareInputTokenCount(counted.id, 'sample', token)).resolves.toMatchObject({ serverCount: 9 });
+    expect(count).toHaveBeenCalledOnce();
+  });
+
   it.each(['configuration', 'credentials', 'cancellation'] as const)('does not report a stale result after %s changes', async change => {
     const { provider, secrets, counted, profile, setProfiles } = await countingProvider();
     let release!: (value: number) => void;
@@ -1299,6 +1316,15 @@ describe('Provider chat responses', () => {
   const progress = () => ({ report: vi.fn() });
   const openAIModel: RelayModel = { id: 'gpt-test', capabilities: { tool_calling: true, reasoning: true, openai: { promptCacheKey: true } }, context_length: 128_000 };
   const claudeModel = { id: 'claude-test', capabilities: { tool_calling: true, reasoning: true, claude: { thinkingMode: 'manual', sampling: true, forcedToolChoice: true } } };
+
+  it('ignores queued request data if the host has already cancelled', async () => {
+    const { provider } = providerFixture();
+    const read = vi.fn(() => []);
+    const message = Object.defineProperty(vscode.LanguageModelChatMessage.User('ignored'), 'content', { get: read });
+    await expect(provider.provideLanguageModelChatResponse({} as never, [message], {} as never,
+      progress(), { isCancellationRequested: true } as never)).rejects.toBeInstanceOf(vscode.CancellationError);
+    expect(read).not.toHaveBeenCalled();
+  });
 
   async function readyProvider(
     model: typeof openAIModel | typeof claudeModel,

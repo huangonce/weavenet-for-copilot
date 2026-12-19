@@ -86,7 +86,7 @@ function toConfigurationSchema(model: RoutedModel, budget: ReturnType<typeof mod
       enumDescriptions: inputLimits.map(input => {
         const description = t('{0} input tokens, {1} reserved for output', input, budget.maxOutputTokens);
         // VS Code's price panel uses standard rates for every choice except the last.
-        if (input === DEFAULT_INPUT_TOKENS || input === budget.maxInputTokens || !model.referencePricing) return description;
+        if (input === DEFAULT_INPUT_TOKENS || input === budget.maxInputTokens || !model.referencePricing?.tiers?.length) return description;
         const rates = pickerRates(model.referencePricing, input);
         if (!ratesDiffer(rates, pickerRates(model.referencePricing, DEFAULT_INPUT_TOKENS))) return description;
         const missing = t('unavailable');
@@ -167,7 +167,7 @@ function toModelCostInfo(model: RoutedModel, maxInputTokens: number): Partial<Pi
   const pricing = model.referencePricing;
   if (!pricing) return {};
   const standard = pickerRates(pricing, Math.min(maxInputTokens, DEFAULT_INPUT_TOKENS));
-  const extended = maxInputTokens > DEFAULT_INPUT_TOKENS ? pickerRates(pricing, maxInputTokens) : standard;
+  const extended = pricing.tiers?.length && maxInputTokens > DEFAULT_INPUT_TOKENS ? pickerRates(pricing, maxInputTokens) : standard;
   const differentRates = ratesDiffer(standard, extended);
   return {
     // VS Code expects numeric costs per million tokens. Strings such as "$5.00"
@@ -219,8 +219,8 @@ export function supportsImageInputForModel(modelId: string, config: ExtensionCon
 }
 
 export function supportsImageInputForRoutedModel(model: RoutedModel, config: ExtensionConfig): boolean {
-  if (config.disabledImageInputModels.some((regex) => regex.test(model.id))) return false;
-  return model.imageInput ?? supportsImageInputForModel(model.id, config);
+  if (model.imageInput === undefined) return supportsImageInputForModel(model.id, config);
+  return model.imageInput && !config.disabledImageInputModels.some(regex => regex.test(model.id));
 }
 
 export function supportsVisionProxy(config: Pick<ExtensionConfig, 'visionProxyEnabled' | 'visionProxyModel'>): boolean {
@@ -259,18 +259,22 @@ export function toRoutedModel(
     record.tool_calling,
   );
   const nativeThinking = objectFrom(capabilities.thinking);
-  const thinkingTypes = objectFrom(nativeThinking.types);
-  const manualThinking = nativeThinking.supported !== false && objectFrom(thinkingTypes.enabled).supported === true;
-  const adaptiveThinking = nativeThinking.supported !== false && objectFrom(thinkingTypes.adaptive).supported === true;
   const declaredClaude = normalizeClaudeRequestCapabilities(capabilities.claude ?? record.claude);
-  const effortSupport = objectFrom(capabilities.effort);
-  const nativeEfforts = (['low', 'medium', 'high', 'xhigh', 'max'] as ClaudeEffort[])
-    .filter((level) => objectFrom(effortSupport[level]).supported === true);
-  const inferredClaude = apiType === 'messages' && (adaptiveThinking || manualThinking)
-    ? { sampling: manualThinking, forcedToolChoice: manualThinking, thinkingMode: adaptiveThinking ? 'adaptive' as const : 'manual' as const,
-      reasoningEfforts: nativeEfforts.length ? nativeEfforts : undefined } : undefined;
-  const claude = inferredClaude || declaredClaude ? { ...inferredClaude,
-    ...Object.fromEntries(Object.entries(declaredClaude ?? {}).filter(([, value]) => value !== undefined)) } : undefined;
+  let claude = declaredClaude;
+  if (apiType === 'messages' && nativeThinking.supported !== false && nativeThinking.types) {
+    const types = objectFrom(nativeThinking.types);
+    const manual = objectFrom(types.enabled).supported === true;
+    const adaptive = objectFrom(types.adaptive).supported === true;
+    if (manual || adaptive) {
+      const effort = objectFrom(capabilities.effort);
+      const levels = (['low', 'medium', 'high', 'xhigh', 'max'] as ClaudeEffort[])
+        .filter(level => objectFrom(effort[level]).supported === true);
+      claude = { ...declaredClaude, sampling: declaredClaude?.sampling ?? manual,
+        forcedToolChoice: declaredClaude?.forcedToolChoice ?? manual,
+        thinkingMode: declaredClaude?.thinkingMode ?? (adaptive ? 'adaptive' : 'manual'),
+        reasoningEfforts: declaredClaude?.reasoningEfforts ?? (levels.length ? levels : undefined) };
+    }
+  }
   const claudeThinking = apiType === 'messages' ? booleanFrom(nativeThinking.supported, claude?.thinkingMode ? true : undefined) : undefined;
   const thinking = booleanFrom(claudeThinking, capabilities.reasoning, capabilities.thinking, nativeThinking.supported, record.reasoning);
   const metadataSources: ModelMetadataSources = {
@@ -352,18 +356,14 @@ export function assignUniquePickerIds(models: RoutedModel[]): RoutedModel[] {
 }
 
 export function filterModels(
-  models: RoutedModel[],
+  models: readonly RoutedModel[],
   config: ExtensionConfig,
   apiType?: ApiType,
 ): RoutedModel[] {
-  return models
-    .filter((model) => model.id)
-    .filter((model) => !apiType || model.apiType === apiType)
-    .filter((model) =>
-      config.includeModels.length === 0 || config.includeModels.some((regex) => regex.test(model.id)),
-    )
-    .filter((model) => !config.excludeModels.some((regex) => regex.test(model.id)))
-    .sort((a, b) => a.id.localeCompare(b.id));
+  return models.filter(model => model.id && (!apiType || model.apiType === apiType)
+    && (!config.includeModels.length || config.includeModels.some(regex => regex.test(model.id)))
+    && !config.excludeModels.some(regex => regex.test(model.id)))
+    .sort((a, b) => a.id.localeCompare(b.id) || a.apiType.localeCompare(b.apiType));
 }
 
 function objectFrom(value: unknown): Record<string, unknown> {

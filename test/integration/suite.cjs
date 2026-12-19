@@ -596,6 +596,17 @@ async function checkLiveRequestPaths(extension) {
 
     assert.deepEqual(cacheStats.items(), statsBeforeFailure);
     secrets.set(entries[0][0], migratedKey);
+    // The in-memory store can rotate a bound key before a change notification arrives.
+    const beforeRotation = recorded.length;
+    const responsesKey = secrets.get(entries[2][0]);
+    try {
+      await provider.storeRelayKey(profiles[2], 'rotated-fixture');
+      await assert.rejects(collect(longModel, [vscode.LanguageModelChatMessage.User('after rotation')]), { code: 'NotFound' });
+      await assert.rejects(provider.compareInputTokenCount(longModel.id, 'after rotation', source.token), { code: 'NotFound' });
+      assert.equal(recorded.length, beforeRotation, 'A stale model must not send a request under a replacement key.');
+    } finally {
+      secrets.set(entries[2][0], responsesKey);
+    }
     const official = await require('./agentHostContract.cjs').loadOfficialAgentHost();
     await require('./agentHostRpc.cjs').checkProviderBridge({ official, provider, model: longModel, recorded, token: source.token });
     await require('./rpc.cjs').checkRegisteredRequests({ provider, recorded, profiles, relayControl, official });
@@ -726,6 +737,13 @@ async function checkReviewedToolBoundaries(provider, modelFor, recorded, control
     { type: 'content_block_stop', index: 1 },
   ];
   const cases = [
+    { label: 'Responses conflicting text after a pending tool', model: 'mock-responses', tools: 0, fails: true,
+      body: sseBody([
+        { type: 'response.output_item.done', output_index: 0, item: { ...RESPONSES_TOOL, name: 'nested', arguments: '{"a":{"a":1}}' } },
+        { type: 'response.output_text.done', output_index: 1, content_index: 0, text: 'first' },
+        { type: 'response.output_text.done', output_index: 1, content_index: 0, text: 'second' },
+        { type: 'response.completed', response: { status: 'completed' } },
+      ]) },
     { label: 'Chat tool ID changes mid-call', model: 'mock-chat', tools: 0, fails: true, body: sseBody([
       { choices: [{ index: 0, delta: { tool_calls: [
         { index: 0, id: 'call_a', function: { name: 'nested', arguments: '{"a":' } },

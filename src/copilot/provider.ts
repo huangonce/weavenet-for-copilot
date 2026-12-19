@@ -1,10 +1,9 @@
 import * as vscode from 'vscode';
 import { createHash, randomBytes } from 'node:crypto';
-import { cacheRouteId, connectionRoutingIdentity, legacyReplayIdentity, replayIdentity } from './catalogIdentity';
+import { cacheRouteId, connectionRoutingIdentity, credentialRevision, hashCatalogIdentity, legacyReplayIdentity, replayIdentity } from './catalogIdentity';
 import { upgradeReplayIdentity } from './replayConversion';
 import { AuthManager } from '../auth/auth';
 import { RelayClient } from '../relay/client';
-import { stableJsonValue } from '../json';
 import { getConfig, getProfileConfiguration } from '../config/config';
 import type { ApiType, ConnectionProfile } from '../config/config';
 import { CONFIG_SECTION, VENDOR } from '../constants';
@@ -19,7 +18,6 @@ import {
   waitForRefresh,
 } from './connectionRuntimeManager';
 import type { ConnectionStatus, ModelRefreshIntent } from './connectionRuntimeManager';
-import { catalogRevision } from './connectionRuntimeManager';
 import { ConnectionDiagnosticsStore } from './connectionDiagnosticsStore';
 import { ConnectionTestService } from './connectionTestService';
 import type { ConnectionTestResult } from './connectionTestService';
@@ -55,8 +53,6 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
   private readonly connectionStatusEmitter = new vscode.EventEmitter<ConnectionStatus>();
   private readonly output = vscode.window.createOutputChannel('WeaveNet');
   private readonly auth: AuthManager;
-  private readonly diagnosticsStore: ConnectionDiagnosticsStore;
-  private readonly modelCatalog: ModelCatalogService;
   private readonly runtimeManager: ConnectionRuntimeManager;
   private readonly bindingRegistry = new ModelBindingRegistry();
   private readonly connectionTest: ConnectionTestService;
@@ -75,13 +71,13 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
 
   constructor(context: vscode.ExtensionContext) {
     this.auth = new AuthManager(context.secrets);
-    this.diagnosticsStore = new ConnectionDiagnosticsStore(context.globalState);
-    this.modelCatalog = new ModelCatalogService(new ModelSnapshotStore(context.globalState), this.debug.bind(this));
+    const diagnosticsStore = new ConnectionDiagnosticsStore(context.globalState);
+    const debug = this.debug.bind(this);
     this.runtimeManager = new ConnectionRuntimeManager({
       auth: this.auth,
-      diagnosticsStore: this.diagnosticsStore,
-      catalog: this.modelCatalog,
-      debug: this.debug.bind(this),
+      diagnosticsStore,
+      catalog: new ModelCatalogService(new ModelSnapshotStore(context.globalState), debug),
+      debug,
       rebuildBindings: () => {
         this.bindingRegistry.rebuild(this.runtimeManager.getRuntimes());
       },
@@ -96,7 +92,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     });
     this.connectionTest = new ConnectionTestService({
       auth: this.auth,
-      diagnosticsStore: this.diagnosticsStore,
+      diagnosticsStore,
       onTestStatus: (profileId, fingerprint, status) => this.runtimeManager.setTestConnectionStatus(profileId, fingerprint, status),
     });
     this.runtimeManager.syncProfiles();
@@ -198,24 +194,21 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     }
     const credential = this.runtimeManager.getRuntime(binding.profileId)?.credentialRevision;
     const assertCurrent = () => {
-      const profile = this.assertModelConnectionCurrent(binding, credential, token);
-      const current = this.bindingRegistry.get(modelId);
-      if (current?.model.openai?.tokenCounting !== true) {
+      const connection = this.assertModelConnectionCurrent(binding, credential, token);
+      if (connection.current.model.openai?.tokenCounting !== true) {
         throw vscode.LanguageModelError.NotFound(t('This model connection changed. Refresh models and select it again.'));
       }
-      return profile;
+      return connection;
     };
-    const profile = assertCurrent();
-    const config = getConfig(profile);
+    const { profile, config } = assertCurrent();
     const message: vscode.LanguageModelChatRequestMessage = {
       role: vscode.LanguageModelChatMessageRole.User, content: [new vscode.LanguageModelTextPart(text)], name: undefined,
     };
     const snapshot = snapshotChatRequest([message]);
     const { input, instructions } = convertResponsesInput(snapshot, false);
-    const localEstimate = await this.provideTokenCount(toChatInformation(binding.model, config, true), message, token);
-    const apiKey = await this.auth.getApiKey(profile);
+    const localEstimate = estimateCanonicalTextTokens(snapshot.messages);
+    const { apiKey } = await this.requestCredentials(profile, credential, token);
     assertCurrent();
-    if (!apiKey) throw vscode.LanguageModelError.NoPermissions(t('The API key for “{0}” is not configured.', profile.name));
     const client = RelayClient.fromConfig(config, apiKey, 'responses');
     const serverCount = await client.countResponsesInputTokens({ model: binding.model.upstreamId, input, ...(instructions ? { instructions } : {}) }, token);
     assertCurrent();
@@ -234,9 +227,9 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     }
     const entries = this.bindingRegistry.all();
     const keyStates = new Map<string, { hasApiKey: boolean; revision: string; credentialRevision?: string }>();
-    await waitForRefresh(Promise.all([...new Set(entries.map(({ profileId }) => profileId))].map(async (profileId) => {
-      const runtime = this.runtimeManager.getRuntime(profileId);
-      if (!runtime) return;
+    const connections = this.runtimeManager.getRuntimes().filter(runtime => runtime.models.length);
+    await waitForRefresh(Promise.all(connections.map(async runtime => {
+      const profileId = runtime.profile.id;
       const { revision, credentialRevision } = runtime;
       try {
         keyStates.set(profileId, { hasApiKey: await this.auth.hasApiKey(runtime.profile), revision, credentialRevision });
@@ -255,22 +248,25 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     for (const [profileId, { hasApiKey, revision, credentialRevision }] of keyStates) {
       const runtime = this.runtimeManager.getRuntime(profileId);
       const profile = profiles.get(profileId);
-      if (!runtime || !profile || runtime.revision !== revision || catalogRevision(profile) !== revision
-        || runtime.credentialRevision !== credentialRevision) continue;
+      if (!runtime || !profile || runtime.revision !== revision || runtime.credentialRevision !== credentialRevision) continue;
+      const config = getConfig(profile);
+      if (hashCatalogIdentity(config) !== revision) continue;
       contexts.set(profileId, {
-        config: getConfig(profile),
+        config,
         source: { name: profile.name, host: safeHost(profile.baseUrl) },
         hasApiKey,
       });
     }
-    return entries.flatMap(({ profileId, revision, model }) => {
+    const models: vscode.LanguageModelChatInformation[] = [];
+    for (const { profileId, revision, model } of entries) {
       const context = contexts.get(profileId);
       const binding = this.bindingRegistry.get(model.pickerId);
-      if (!context || !binding || binding.revision !== revision) return [];
+      if (!context || !binding || binding.revision !== revision) continue;
       const { config, source, hasApiKey } = context;
       const info = toChatInformation(binding.model, config, hasApiKey, source);
-      return [hasApiKey ? info : { ...info, statusIcon: new vscode.ThemeIcon('warning') }];
-    });
+      models.push(hasApiKey ? info : { ...info, statusIcon: new vscode.ThemeIcon('warning') });
+    }
+    return models;
   }
 
   async provideLanguageModelChatResponse(
@@ -297,6 +293,7 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     progress: vscode.Progress<vscode.LanguageModelResponsePart>,
     token: vscode.CancellationToken,
   ): Promise<void> {
+    if (token.isCancellationRequested) throw new vscode.CancellationError();
     const originalSnapshot = snapshotChatRequest(messages);
     const optionsSnapshot = snapshotChatResponseOptions(options);
     const binding = this.bindingRegistry.get(model.id);
@@ -307,30 +304,20 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
       throw vscode.LanguageModelError.NotFound(t('This model connection changed. Refresh models and select it again.'));
     }
     const credential = this.runtimeManager.getRuntime(binding.profileId)?.credentialRevision;
-    const currentProfile = this.assertModelConnectionCurrent(binding, credential, token);
-    const config = getConfig(currentProfile);
+    const { profile, config } = this.assertModelConnectionCurrent(binding, credential, token);
     const visionCacheGeneration = this.visionCacheGeneration;
     const routedModel = binding.model;
     if (optionsSnapshot.toolMode === vscode.LanguageModelChatToolMode.Required
       && (!optionsSnapshot.tools?.length || !supportsToolCallingForModel(routedModel, config))) {
       throw new vscode.LanguageModelError(t('Required tool mode needs a tool-capable model and at least one available tool.'));
     }
-    const apiKey = await this.auth.getApiKey(currentProfile);
-    this.assertModelConnectionCurrent(binding, credential, token);
-    if (!apiKey) {
-      throw vscode.LanguageModelError.NoPermissions(t('The API key for “{0}” is not configured.', currentProfile.name));
-    }
-    const pepper = await this.auth.getCatalogArtifactPepper();
-    const legacyIdentity = legacyReplayIdentity(config, routedModel, apiKey, pepper);
+    const { apiKey, pepper } = await this.requestCredentials(profile, credential, token);
+    const { artifactRevision } = this.assertModelConnectionCurrent(binding, credential, token);
+    const legacyIdentity = legacyReplayIdentity(artifactRevision, routedModel);
     const protocolIdentity = replayIdentity(config, routedModel, apiKey, pepper);
     const messageSnapshot = upgradeReplayIdentity(originalSnapshot, legacyIdentity, protocolIdentity);
-    this.assertModelConnectionCurrent(binding, credential, token);
     this.assertVisionConfigurationCurrent(visionCacheGeneration, messageSnapshot.hasImages);
     const nativeImageInput = supportsImageInputForRoutedModel(routedModel, config);
-    if (messageSnapshot.hasImages && !nativeImageInput) {
-      await this.waitForExternalVisionRefresh(token);
-      this.assertVisionConfigurationCurrent(visionCacheGeneration, true);
-    }
     let resolvedMessages = messageSnapshot;
     let pendingVisionCacheWrites: readonly VisionDescriptionCacheWrite[] = [];
     let visionReplayPart: vscode.LanguageModelResponsePart | undefined;
@@ -340,6 +327,11 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
       } else if (messageSnapshot.hasImages) {
         if (!config.visionProxyEnabled) {
           throw new vscode.LanguageModelError(t('This WeaveNet model does not support native image input. Enable the WeaveNet vision proxy and select an installed native vision model, or choose a native vision model directly.'));
+        }
+        if (this.externalVisionRefresh) {
+          await this.waitForExternalVisionRefresh(token);
+          this.assertModelConnectionCurrent(binding, credential, token);
+          this.assertVisionConfigurationCurrent(visionCacheGeneration, true);
         }
         const vision = await resolveVisionProxyMessages(
           messageSnapshot,
@@ -360,7 +352,8 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
                 return true;
               },
             );
-            this.assertVisionConfigurationCurrent(visionCacheGeneration, messageSnapshot.hasImages);
+            this.assertModelConnectionCurrent(binding, credential, token);
+            this.assertVisionConfigurationCurrent(visionCacheGeneration, true);
             return selected;
           },
           {
@@ -377,7 +370,8 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
           visionReplayPart = createVisionReplayPart(protocolIdentity, vision.replayEntries);
         }
         await this.waitForExternalVisionRefresh(token);
-        this.assertVisionConfigurationCurrent(visionCacheGeneration, messageSnapshot.hasImages);
+        this.assertModelConnectionCurrent(binding, credential, token);
+        this.assertVisionConfigurationCurrent(visionCacheGeneration, true);
         this.debug(
           config,
           `[vision-proxy] generated=${vision.generatedImageMessages}, replayed=${vision.replayedImageMessages}, `
@@ -398,8 +392,6 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
         cacheRouteId: cacheRouteId(config, routedModel.upstreamId, routedModel.apiType, apiKey, statisticsSalt),
         debug: this.debug.bind(this),
       };
-      this.assertModelConnectionCurrent(binding, credential, token);
-      this.assertVisionConfigurationCurrent(visionCacheGeneration, messageSnapshot.hasImages);
       if (routedModel.apiType === 'messages') await provideClaudeResponse(context);
       else if (routedModel.apiType === 'responses') await provideResponsesResponse(context);
       else await provideOpenAIResponse(context);
@@ -442,24 +434,37 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
     }
   }
 
+  private async requestCredentials(profile: ConnectionProfile, expected: string | undefined, token: vscode.CancellationToken) {
+    const apiKey = await this.auth.getApiKey(profile);
+    if (token.isCancellationRequested) throw new vscode.CancellationError();
+    if (!apiKey) throw vscode.LanguageModelError.NoPermissions(t('The API key for “{0}” is not configured.', profile.name));
+    const pepper = await this.auth.getCatalogArtifactPepper();
+    // A different window may have updated SecretStorage before its change event reached this host.
+    if (credentialRevision(apiKey, pepper) !== expected) {
+      throw vscode.LanguageModelError.NotFound(t('This model connection changed. Refresh models and select it again.'));
+    }
+    return { apiKey, pepper };
+  }
+
   private assertModelConnectionCurrent(
     binding: BoundModel,
     credential: string | undefined,
     token: vscode.CancellationToken,
-  ): ConnectionProfile {
+  ) {
     if (token.isCancellationRequested) throw new vscode.CancellationError();
     const current = this.bindingRegistry.get(binding.model.pickerId);
     const runtime = this.runtimeManager.getRuntime(binding.profileId);
-    if (!current || !runtime || runtime.revision !== binding.revision || current.revision !== binding.revision
+    if (!current || !runtime?.artifactRevision || runtime.revision !== binding.revision || current.revision !== binding.revision
       || current.model.upstreamId !== binding.model.upstreamId || current.model.apiType !== binding.model.apiType
       || runtime.credentialRevision !== credential) {
       throw vscode.LanguageModelError.NotFound(t('This model connection changed. Refresh models and select it again.'));
     }
     const profile = getProfileConfiguration().profiles.find(candidate => candidate.id === binding.profileId);
-    if (!profile || catalogRevision(profile) !== binding.revision) {
+    const config = profile && getConfig(profile);
+    if (!profile || !config || hashCatalogIdentity(config) !== binding.revision) {
       throw vscode.LanguageModelError.NotFound(t('This model connection is no longer available. Refresh models and select it again.'));
     }
-    return profile;
+    return { profile, config, current, artifactRevision: runtime.artifactRevision };
   }
 
   private invalidateVisionRouting(): void {
@@ -469,20 +474,23 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
   }
 
   private publishModelCatalog(): void {
-    const information: unknown[] = [];
-    const routes: unknown[] = [];
+    // These digests only compare consecutive picker updates in this host. The
+    // picker builds fields in a fixed order, so each model can be hashed once.
+    const information = createHash('sha256');
+    const routes = createHash('sha256');
     for (const runtime of this.runtimeManager.getRuntimes()) {
+      if (!runtime.models.length) continue;
       const config = getConfig(runtime.profile);
       const source = { name: runtime.profile.name, host: safeHost(runtime.profile.baseUrl) };
-      const connectionRoute = connectionRoutingIdentity(config, runtime.credentialRevision);
+      routes.update(connectionRoutingIdentity(config, runtime.credentialRevision));
       for (const model of runtime.models) {
-        information.push([runtime.profile.id, toChatInformation(model, config, true, source)]);
-        routes.push([connectionRoute,
-          model.pickerId, model.upstreamId, model.apiType, supportsImageInputForRoutedModel(model, config), model.openai?.imageCompatibility]);
+        information.update(JSON.stringify([runtime.profile.id, toChatInformation(model, config, true, source)]));
+        routes.update(JSON.stringify([model.pickerId, model.upstreamId, model.apiType,
+          supportsImageInputForRoutedModel(model, config), model.openai?.imageCompatibility]));
       }
     }
-    const informationSignature = createHash('sha256').update(JSON.stringify(stableJsonValue(information))).digest('hex');
-    const routingSignature = createHash('sha256').update(JSON.stringify(stableJsonValue(routes))).digest('hex');
+    const informationSignature = information.digest('hex');
+    const routingSignature = routes.digest('hex');
     const routingChanged = routingSignature !== this.visionRoutingSignature;
     const informationChanged = informationSignature !== this.modelInformationSignature;
     this.modelInformationSignature = informationSignature;

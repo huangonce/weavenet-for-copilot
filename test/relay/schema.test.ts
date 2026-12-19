@@ -120,6 +120,18 @@ describe('sanitizeJsonSchema', () => {
 });
 
 describe('strict schema subset', () => {
+  it('verifies required names regardless of order without accepting duplicates or extra keys', () => {
+    const keys = ['constructor', '__proto__', 'foo', 'bar'];
+    const properties = Object.fromEntries(keys.map(key => [key, { type: 'string' }]));
+    const strict = (required: unknown[]) => toStrictJsonSchema({ type: 'object', properties, required });
+    const reversed = [...keys].reverse();
+    expect(strict(reversed)?.required).toEqual(reversed);
+    expect(strict(['constructor', '__proto__', 'foo', 'foo'])).toBeUndefined();
+    expect(strict(['constructor', '__proto__', 'foo', 'extra'])).toBeUndefined();
+    expect(strict([...keys, 'bar'])).toBeUndefined();
+    expect(strict(['constructor', '__proto__', 'foo', 0])).toBeUndefined();
+  });
+
   it.each(['allOf', 'oneOf', 'not', 'if', 'then', 'else', 'dependentRequired', 'dependentSchemas', 'dependencies',
     'patternProperties', 'propertyNames', 'unevaluatedProperties', 'prefixItems', 'additionalItems', 'contains',
     'minContains', 'maxContains', 'unevaluatedItems', 'contentSchema'])('does not mark an unsupported %s structure strict', (key) => {

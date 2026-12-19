@@ -30,6 +30,15 @@ function fixture(cleanup: (modelToken: vscode.CancellationToken) => Promise<Iter
 afterEach(() => vi.useRealTimers());
 
 describe('vision description output-cap cleanup', () => {
+  it('reads each streamed chunk only once when validating and retaining its contents', async () => {
+    const { describe: generate, iterator } = fixture(async () => ({ done: true, value: undefined }));
+    const value = vi.fn().mockReturnValueOnce('original').mockReturnValue('changed');
+    const part = Object.defineProperty(new vscode.LanguageModelTextPart(''), 'value', { get: value });
+    iterator.next.mockResolvedValueOnce({ done: false, value: part }).mockResolvedValueOnce({ done: true, value: undefined });
+    await expect(generate(token, 8)).resolves.toBe('original');
+    expect(value).toHaveBeenCalledOnce();
+  });
+
   it('keeps bounded text when cleanup acknowledges the deliberate local cancellation', async () => {
     const { describe: generate, iterator } = fixture(async modelToken => {
       expect(modelToken.isCancellationRequested).toBe(true);

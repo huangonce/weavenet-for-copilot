@@ -16,6 +16,29 @@ function image(value: number): vscode.LanguageModelDataPart {
 }
 
 describe('native tool-result image normalization', () => {
+  it('retains an already ordered, complete history while still checking every result', () => {
+    const messages = Array.from({ length: 512 }, (_, i) => [
+      assistant(new vscode.LanguageModelToolCallPart(`id${i}`, 'read', {})),
+      user(new vscode.LanguageModelToolResultPart(`id${i}`, [new vscode.LanguageModelTextPart('ok')])),
+    ]).flat();
+    const original = snapshotChatRequest(messages);
+    expect(normalizeToolResultBatches(original)).toBe(original);
+    expect(() => normalizeToolResultBatches(snapshotChatRequest([...messages, messages.at(-1)!]))).toThrow('must match one earlier');
+  });
+
+  it('requires a previous assistant turn even if the user message supplies a matching call', () => {
+    const invalid = snapshotChatRequest([user(
+      new vscode.LanguageModelToolCallPart('call', 'lookup', {}),
+      new vscode.LanguageModelToolResultPart('call', [new vscode.LanguageModelTextPart('ok')]),
+    )]);
+    expect(() => normalizeToolResultBatches(invalid)).toThrow('must match one earlier');
+  });
+
+  it('rejects duplicate calls before accepting either result', () => {
+    const call = new vscode.LanguageModelToolCallPart('call', 'lookup', {});
+    expect(() => normalizeToolResultBatches(snapshotChatRequest([assistant(call, call)]))).toThrow('must be unique');
+  });
+
   it('keeps tool text and promotes ordered images after the tool output', () => {
     const snapshot = snapshotChatRequest([
       assistant(new vscode.LanguageModelToolCallPart('call-1', 'inspect', {})),

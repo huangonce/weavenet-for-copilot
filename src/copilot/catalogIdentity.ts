@@ -70,9 +70,8 @@ export function hashCatalogIdentity(config: ExtensionConfig): string {
     .digest('hex');
 }
 
-/** Version 1.0.0 attached the complete credential-bound catalog identity to each conversation. */
-export function legacyReplayIdentity(config: ExtensionConfig, model: RoutedModel, apiKey: string, pepper: string): string {
-  const artifactIdentity = catalogArtifactRevision(config, apiKey, pepper);
+/** Version 1.0.0 used the same credential-bound artifact revision as the current catalog. */
+export function legacyReplayIdentity(artifactIdentity: string, model: RoutedModel): string {
   return createHash('sha256').update(JSON.stringify({ artifactIdentity, model: model.upstreamId, apiType: model.apiType })).digest('hex');
 }
 

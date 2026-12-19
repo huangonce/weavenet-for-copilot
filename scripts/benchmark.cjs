@@ -21,7 +21,7 @@ mock._compile(ts.transpileModule(fs.readFileSync(mockPath, 'utf8'), {
 }).outputText, mockPath);
 
 const originalLoad = Module._load;
-let metadata, cache, chat, helpers, prefixes, canonical, replay, carrier;
+let metadata, cache, chat, helpers, prefixes, canonical, replay, carrier, registry, schema, vision, responses, batches;
 try {
   Module._load = function (name, parent, isMain) {
     return name === 'vscode' ? mock.exports : originalLoad.call(this, name, parent, isMain);
@@ -34,6 +34,11 @@ try {
   canonical = require(path.join(compiledRoot, 'copilot/canonicalRequest.js'));
   replay = require(path.join(compiledRoot, 'copilot/replayConversion.js'));
   carrier = require(path.join(compiledRoot, 'copilot/hostReplayCarrier.js'));
+  registry = require(path.join(compiledRoot, 'copilot/modelRegistry.js'));
+  schema = require(path.join(compiledRoot, 'relay/schema.js'));
+  vision = require(path.join(compiledRoot, 'copilot/visionBudget.js'));
+  responses = require(path.join(compiledRoot, 'relay/responsesReplay.js'));
+  batches = require(path.join(compiledRoot, 'copilot/toolResultImageNormalization.js'));
 } finally {
   Module._load = originalLoad;
 }
@@ -157,7 +162,57 @@ measure('responses-tool-history', { turns: history.length }, () => {
   return snapshot.messages.map(message => replay.matchingReplayStates(message, 'responses', identity));
 }, result => result.forEach((states, i) => assert.equal(states[0].responses[0].call_id, `call_${i}`)));
 
+const directory = Array.from({ length: 2_000 }, (_, index) => {
+  const id = `model-${String((index * 17) % 2000).padStart(4, '0')}`;
+  return { id, upstreamId: id, pickerId: id, apiType: 'responses', catalogSource: 'discovery' };
+});
+const config = { apiType: 'responses', includeModels: [], excludeModels: [], models: [], modelMetadataEnabled: false };
+measure('catalog-assembly', { models: directory.length }, () => registry.assembleModelCatalog(config, directory), result => {
+  assert.equal(result.length, directory.length);
+  result.forEach((model, index) => assert.equal(model.pickerId, `model-${String(index).padStart(4, '0')}`));
+});
+
+const required = Array.from({ length: 2000 }, (_, index) => `field_${index}`);
+const properties = Object.fromEntries(required.map(name => [name, { type: 'string', markdownDescription: name }]));
+const toolSchema = { type: 'object', properties, required: required.slice().reverse() };
+measure('strict-tool-schema', { fields: required.length },
+  () => schema.toStrictJsonSchema(schema.sanitizeJsonSchema(toolSchema)), result => {
+    assert.deepEqual(result.required, toolSchema.required);
+    assert.equal(result.additionalProperties, false);
+    assert.deepEqual(Object.keys(result.properties), required);
+    assert.equal(result.properties.field_0.type, 'string');
+  });
+
+const pairedTools = canonical.snapshotChatRequest(Array.from({ length: 512 }, (_, index) => [
+  LanguageModelChatMessage.Assistant([new LanguageModelToolCallPart(`id${index}`, 'read', {})]),
+  LanguageModelChatMessage.User([new mock.exports.LanguageModelToolResultPart(`id${index}`, [new mock.exports.LanguageModelTextPart('ok')])]),
+]).flat());
+measure('ordered-tool-pairs', { pairs: 512 }, () => batches.normalizeToolResultBatches(pairedTools),
+  result => assert.deepEqual(result.messages, pairedTools.messages), 7, 20);
+
+const description = '窗口 A😀 "ok"\n'.repeat(1024);
+measure('vision-description', { bytes: Buffer.byteLength(description), tokens: 256 },
+  () => vision.truncateVisionDescription(description, 256, JSON.stringify), result => {
+    assert.ok(helpers.estimateTextTokens(result) <= 256);
+    assert.ok(JSON.parse(result).endsWith('…'));
+  });
+
+const text = 'x'.repeat(1024);
+measure('responses-part-completion', { parts: 128, bytesPerPart: text.length }, () => {
+  const collector = new responses.ResponsesReplayCollector();
+  for (let i = 0; i < 128; i++) {
+    collector.consume({ type: 'response.output_text.done', output_index: 0, item_id: 'msg', content_index: i, text });
+  }
+  return collector.finish();
+}, result => {
+  assert.equal(result.length, 1);
+  assert.equal(result[0].content.length, 128);
+  for (const part of result[0].content) assert.equal(part.text, text);
+});
+
 const sourceHashes = Object.fromEntries(['metadata/openrouterFallback.js', 'relay/openai.js', 'copilot/helpers.js', 'copilot/claudePrefix.js',
+  'copilot/modelRegistry.js', 'relay/models.js', 'relay/schema.js', 'copilot/visionBudget.js', 'relay/responsesReplay.js',
+  'copilot/toolResultImageNormalization.js',
   'copilot/canonicalRequest.js', 'copilot/replayConversion.js', 'copilot/hostReplayCarrier.js'].map(file =>
   [file, createHash('sha256').update(fs.readFileSync(path.join(compiledRoot, file))).digest('hex')]));
 process.stdout.write(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch,

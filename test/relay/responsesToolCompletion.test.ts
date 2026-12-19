@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { processResponsesFullResponse, processResponsesSseLine, processResponsesStream } from '../../src/relay/openaiResponses';
+import { ResponsesReplayCollector } from '../../src/relay/responsesReplay';
 import type { ResponsesOutputItemFunctionCall, ResponsesStreamEvent, StreamCallbacks } from '../../src/relay/types';
 
 const item: ResponsesOutputItemFunctionCall = {
@@ -24,6 +25,85 @@ function fixture(events: readonly unknown[]) {
 }
 
 describe('Responses function-call completion', () => {
+  const textDone = { type: 'response.output_text.done', output_index: 1, content_index: 0, item_id: 'msg', text: 'answer' };
+  const textDelta = { type: 'response.output_text.delta', output_index: 1, content_index: 0, item_id: 'msg', delta: 'part' };
+  it.each([
+    { label: 'a changed item ID', events: [textDelta, { ...textDelta, item_id: 'other' }] },
+    { label: 'a changed ID after a sparse snapshot', events: [textDelta,
+      { type: 'response.output_item.done', output_index: 1, item: { type: 'message', role: 'assistant' } },
+      { ...textDone, item_id: 'other', text: 'partial' }] },
+    { label: 'a changed ID after a late reasoning ID', events: [
+      { type: 'response.reasoning_text.delta', output_index: 1, delta: 'start' },
+      { type: 'response.reasoning_text.delta', output_index: 1, item_id: 'rs_1', delta: 'continued' },
+      { type: 'response.reasoning_text.delta', output_index: 1, item_id: 'rs_2', delta: 'other' },
+    ] },
+    { label: 'different completed text', events: [textDone, { ...textDone, text: 'other' }] },
+    { label: 'a delta after completion', events: [textDone, textDelta] },
+    { label: 'a refusal replacing text', events: [textDelta, { ...textDelta, type: 'response.refusal.delta' }] },
+    { label: 'a malformed delta', events: [{ ...textDelta, delta: 5 }] },
+  ])('rejects $label before releasing a pending tool or replay', async ({ events }) => {
+    const { callbacks, result } = fixture([itemDone(), ...events, { type: 'response.completed' }]);
+    await expect(result()).rejects.toMatchObject({ name: 'RelayStreamError' });
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it('rejects a changed completed part even when publication was deferred behind a pending tool', async () => {
+    const { callbacks, result } = fixture([added, argumentsDone(), textDone, { type: 'response.completed', response: {
+      output: [item, { type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'unrelated' }] }],
+    } }]);
+    await expect(result()).rejects.toMatchObject({ name: 'RelayStreamError' });
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
+  it('uses the first explicit message ID and accepts matching completion and terminal suffixes', async () => {
+    const { callbacks, result } = fixture([
+      { ...textDelta, item_id: undefined, delta: 'ans' }, textDone,
+      { type: 'response.content_part.done', item_id: 'msg', content_index: 0, part: { type: 'output_text', text: 'answer' } },
+      { type: 'response.output_item.done', output_index: 1, item: {
+        type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'answer.' }],
+      } },
+      { type: 'response.completed' },
+    ]);
+    await expect(result()).resolves.toMatchObject({ terminal: true });
+    expect(callbacks.onContent).toHaveBeenCalledExactlyOnceWith('answer.');
+  });
+
+  it('does not treat an overflowing number and null as equivalent tool arguments', async () => {
+    const { callbacks, result } = fixture([
+      itemDone({ arguments: '{"q":1e999}' }), itemDone({ arguments: '{"q":null}' }), { type: 'response.completed' },
+    ]);
+    await expect(result()).rejects.toMatchObject({ name: 'RelayStreamError' });
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+  });
+
+  it('retains ordered multi-part text without reserializing all earlier parts at each completion', () => {
+    const collector = new ResponsesReplayCollector();
+    const serialized = vi.spyOn(JSON, 'stringify');
+    try {
+      for (let i = 0; i < 128; i++) {
+        collector.consume({ ...textDelta, content_index: i, delta: 'partial' });
+        collector.consume({ ...textDone, content_index: i, text: `partial ${i}` });
+      }
+      const wholeMessages = serialized.mock.calls.filter(([object]) => object?.type === 'message');
+      expect(wholeMessages.length).toBeLessThanOrEqual(3);
+    } finally {
+      serialized.mockRestore();
+    }
+    const [message] = collector.finish();
+    expect(message).toMatchObject({ id: 'msg', type: 'message', content: Array.from({ length: 128 }, (_, i) =>
+      ({ type: 'output_text', text: `partial ${i}` })) });
+  });
+
+  it('bounds completed parts with repeated escaped characters before the terminal event', () => {
+    const collector = new ResponsesReplayCollector();
+    const text = '\n'.repeat(128 * 1024);
+    expect(() => {
+      for (let i = 0; i < 16; i++) collector.consume({ ...textDone, content_index: i, text });
+    }).toThrow('bounded response limit');
+  });
+
   it.each([
     { label: 'arguments.done changes tool name', events: [added, { ...argumentsDone(), name: 'write' }, completed] },
     { label: 'early arguments.done disagrees with item', events: [{ ...argumentsDone(), name: 'write' }, itemDone(), completed] },

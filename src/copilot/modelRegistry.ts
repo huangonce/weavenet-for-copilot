@@ -16,13 +16,7 @@ export interface ModelLoadResult {
 
 /** Offline restore and online refresh share exactly the same catalog assembly. */
 export function assembleModelCatalog(config: ExtensionConfig, directory: readonly RoutedModel[]): RoutedModel[] {
-  return assembleProjectedModelCatalog(config, applyDirectoryApiTypes(config, directory));
-}
-
-function assembleProjectedModelCatalog(config: ExtensionConfig, directory: readonly RoutedModel[]): RoutedModel[] {
-  const combined = [...directory, ...config.models.map(model => fromConfiguredModel(model, config.apiType))];
-  const merged = dedupeModels(filterModels(combined, config));
-  return assignUniquePickerIds(config.modelMetadataEnabled ? enrichModelsWithOpenRouter(merged) : merged);
+  return projectCatalog(config, directory).models;
 }
 
 /** Discovery only reads /models and replaces the directory on success. */
@@ -34,67 +28,68 @@ export async function loadAllModels(
   token?: vscode.CancellationToken,
 ): Promise<ModelLoadResult> {
   if (config.modelMetadataEnabled) void scheduleOpenRouterRefresh(config.metadataRefreshHours * 3_600_000);
-  const directory = [...previousDirectory];
   let directoryError: unknown;
   if (apiKey) {
     const client = RelayClient.fromConfig(config, apiKey);
-    let discoveredDirectory: RoutedModel[] | undefined;
     try {
       const response = await client.listModels(token);
-      discoveredDirectory = applyDirectoryApiTypes(config, (response.data ?? []).map(model => toRoutedModel(model, config.apiType)));
+      return projectCatalog(config, (response.data ?? []).map(model => toRoutedModel(model, config.apiType)));
     } catch (error) {
       if (token?.isCancellationRequested) throw error;
       directoryError = error;
       debug(config, `[models] directory unavailable; retaining the last catalog: ${formatLogError(error)}`);
     }
-    // Fresh discovery already has one variant per declared API, unlike older snapshots.
-    if (discoveredDirectory) return { models: assembleProjectedModelCatalog(config, discoveredDirectory), directory: discoveredDirectory };
   }
-  const models = assembleModelCatalog(config, directory);
+  const models = assembleModelCatalog(config, previousDirectory);
   // The original failure is surfaced unchanged; callers compare it by identity.
   // eslint-disable-next-line @typescript-eslint/only-throw-error
   if (!models.length && directoryError) throw directoryError;
-  return { models, directory, ...(directoryError === undefined ? {} : { directoryError }) };
+  return { models, directory: [...previousDirectory], ...(directoryError === undefined ? {} : { directoryError }) };
 }
 
-/** Older verified directories may contain only one of several explicitly declared APIs. */
-function applyDirectoryApiTypes(config: ExtensionConfig, directory: readonly RoutedModel[]): RoutedModel[] {
-  const declarations = new Map<string, Set<ApiType>>();
-  for (const model of config.models) {
-    const types = declarations.get(model.id) ?? new Set<ApiType>();
-    types.add(model.apiType ?? config.apiType);
-    declarations.set(model.id, types);
-  }
-  const groups = new Map<string, Map<ApiType, RoutedModel>>();
-  for (const model of directory) {
-    const variants = groups.get(model.upstreamId) ?? new Map<ApiType, RoutedModel>();
-    const existing = variants.get(model.apiType);
-    variants.set(model.apiType, existing ? mergeRoutedModels(existing, model) : model);
-    groups.set(model.upstreamId, variants);
-  }
-  const result: RoutedModel[] = [];
-  for (const [id, variants] of groups) {
-    const fallback = variants.get(config.apiType) ?? variants.values().next().value!;
-    for (const apiType of declarations.get(id) ?? variants.keys()) {
-      // Re-read raw API metadata for the selected API while retaining normalized
-      // capabilities from old snapshots that no longer carry their raw fields.
-      result.push(variants.get(apiType) ?? mergeRoutedModels(
-        { ...fallback, apiType },
-        toRoutedModel(fallback, apiType),
-      ));
+/** Keep the persisted directory free of configured overrides and public pricing. */
+function projectCatalog(config: ExtensionConfig, source: readonly RoutedModel[]): ModelLoadResult {
+  const declarations = Map.groupBy(config.models, model => model.id);
+  const groups = Map.groupBy(source.filter(model => model.id === model.upstreamId), model => model.upstreamId);
+  for (const id of declarations.keys()) if (!groups.has(id)) groups.set(id, []);
+  const directory: RoutedModel[] = [];
+  const models: RoutedModel[] = [];
+  for (const [id, group] of groups) {
+    // A malformed ID cannot be URI-encoded for VS Code and would break the entire picker.
+    if (!id.isWellFormed()) continue;
+    const entries = declarations.get(id);
+    if (!entries && group.length === 1) {
+      directory.push(group[0]);
+      models.push(group[0]);
+      continue;
     }
+    const variants = new Map<ApiType, RoutedModel>();
+    for (const model of group) {
+      const existing = variants.get(model.apiType);
+      variants.set(model.apiType, existing ? mergeRoutedModels(existing, model) : model);
+    }
+    if (!entries) {
+      directory.push(...variants.values());
+      models.push(...variants.values());
+      continue;
+    }
+    const fallback = variants.get(config.apiType) ?? variants.values().next().value;
+    const routes = new Map<ApiType, RoutedModel>();
+    for (const entry of entries) {
+      const override = fromConfiguredModel(entry, config.apiType);
+      const { apiType } = override;
+      let prior = routes.get(apiType);
+      if (!prior && fallback) {
+        // Older verified snapshots may have only one of the declared APIs.
+        prior = variants.get(apiType) ?? mergeRoutedModels(fallback, toRoutedModel(fallback, apiType));
+        directory.push(prior);
+      }
+      routes.set(apiType, prior ? mergeRoutedModels(prior, override) : override);
+    }
+    models.push(...routes.values());
   }
-  return result;
-}
-
-function dedupeModels(models: readonly RoutedModel[]): RoutedModel[] {
-  const byKey = new Map<string, RoutedModel>();
-  for (const model of models) {
-    const key = `${model.apiType}:${model.upstreamId}`;
-    const existing = byKey.get(key);
-    byKey.set(key, existing ? mergeRoutedModels(existing, model) : model);
-  }
-  return [...byKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.apiType.localeCompare(b.apiType));
+  const visible = filterModels(models, config);
+  return { directory, models: assignUniquePickerIds(config.modelMetadataEnabled ? enrichModelsWithOpenRouter(visible) : visible) };
 }
 
 function mergeRoutedModels(existing: RoutedModel, override: RoutedModel): RoutedModel {

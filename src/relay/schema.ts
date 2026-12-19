@@ -38,10 +38,7 @@ export function sanitizeJsonSchema(value: unknown): Record<string, unknown> | un
  */
 export function toStrictJsonSchema(value: Record<string, unknown>): Record<string, unknown> | undefined {
   if (value.type !== 'object' || Object.hasOwn(value, 'anyOf')) return undefined;
-  const normalized = normalizeStrictNode(value, { properties: 0, enumValues: 0, stringLength: 0 }, 0);
-  return normalized && !Array.isArray(normalized) && typeof normalized === 'object'
-    ? normalized as Record<string, unknown>
-    : undefined;
+  return normalizeStrictNode(value, { properties: 0, enumValues: 0, stringLength: 0 }, 0);
 }
 
 function sanitize(value: unknown): unknown {
@@ -50,10 +47,9 @@ function sanitize(value: unknown): unknown {
   const result = dictionary();
   for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
     if (UNSUPPORTED_SCHEMA_KEYS.has(key) || nested === undefined) continue;
-    const cleaned = SCHEMA_MAP_KEYS.has(key) || key === 'dependencies'
+    result[key] = SCHEMA_MAP_KEYS.has(key) || key === 'dependencies'
       ? sanitizeSchemaMap(nested, key === 'dependencies')
       : SCHEMA_CHILD_KEYS.has(key) ? sanitize(nested) : cloneData(nested);
-    defineData(result, key, cleaned);
   }
   return result;
 }
@@ -64,7 +60,7 @@ function sanitizeSchemaMap(value: unknown, dependencies: boolean): unknown {
   for (const [name, schema] of Object.entries(value as Record<string, unknown>)) {
     // Dictionary keys are user-defined property/definition names. Legacy
     // dependencies also permit arrays of property names rather than schemas.
-    defineData(result, name, dependencies && Array.isArray(schema) ? cloneData(schema) : sanitize(schema));
+    result[name] = dependencies && Array.isArray(schema) ? cloneData(schema) : sanitize(schema);
   }
   return result;
 }
@@ -74,14 +70,19 @@ function cloneData(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(cloneData);
   if (!value || typeof value !== 'object') return value;
   const result = dictionary();
-  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) defineData(result, key, cloneData(nested));
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) result[key] = cloneData(nested);
   return result;
 }
 
-function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: number): object | undefined {
+function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: number): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some(key => UNSAFE_STRICT_SCHEMA_KEYS.has(key))) return undefined;
+  const result = dictionary();
+  const keys = Object.keys(record);
+  for (const key of keys) {
+    if (UNSAFE_STRICT_SCHEMA_KEYS.has(key)) return undefined;
+    result[key] = record[key];
+  }
   if (record.format !== undefined && (typeof record.format !== 'string' || !STRICT_STRING_FORMATS.has(record.format))) return undefined;
   // Only fragment JSON pointers have unambiguous local semantics here. Keep
   // other references (and resource IDs) intact in the non-strict fallback.
@@ -96,8 +97,6 @@ function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: 
   }
   if (typeof record.const === 'string') budget.stringLength += record.const.length;
   if (budget.stringLength > 120_000) return undefined;
-  const result = dictionary();
-  for (const [key, nested] of Object.entries(record)) defineData(result, key, nested);
   const type = record.type;
   const isObject = type === 'object'
     || Array.isArray(type) && type.includes('object')
@@ -109,28 +108,30 @@ function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: 
     // schema at the same instance location. Do not resolve or flatten refs.
     if (Object.hasOwn(record, '$ref') || Object.hasOwn(record, 'anyOf')) return undefined;
     if (!record.properties || typeof record.properties !== 'object' || Array.isArray(record.properties)) return undefined;
-    const propertyNames = Object.keys(record.properties);
+    const rawProperties = record.properties as Record<string, unknown>;
+    const propertyNames = Object.keys(rawProperties);
     budget.properties += propertyNames.length;
     budget.stringLength += propertyNames.reduce((length, name) => length + name.length, 0);
     if (budget.properties > 5_000 || budget.stringLength > 120_000) return undefined;
     const required = record.required;
-    if (required === undefined && propertyNames.length === 0) defineData(result, 'required', []);
-    else if (!Array.isArray(required)
-      || required.some((entry) => typeof entry !== 'string')
-      || required.length !== propertyNames.length
-      || propertyNames.some((name) => !required.includes(name))) return undefined;
-    if (record.additionalProperties === undefined) defineData(result, 'additionalProperties', false);
+    if (required === undefined && propertyNames.length === 0) result.required = [];
+    else {
+      if (!Array.isArray(required) || required.length !== propertyNames.length) return undefined;
+      const names = new Set<unknown>(required);
+      if (propertyNames.some(name => !names.has(name))) return undefined;
+    }
+    if (record.additionalProperties === undefined) result.additionalProperties = false;
     else if (record.additionalProperties !== false) return undefined;
     const properties = dictionary();
-    for (const [name, property] of Object.entries(record.properties as Record<string, unknown>)) {
-      const normalized = normalizeStrictNode(property, budget, objectDepth);
+    for (const name of propertyNames) {
+      const normalized = normalizeStrictNode(rawProperties[name], budget, objectDepth);
       if (normalized === undefined) return undefined;
-      defineData(properties, name, normalized);
+      properties[name] = normalized;
     }
-    defineData(result, 'properties', properties);
+    result.properties = properties;
   }
-  for (const [key, nested] of Object.entries(result)) {
-    if (key === 'properties') continue;
+  for (const key of keys) {
+    const nested = result[key];
     if (key === '$defs' || key === 'definitions') {
       if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return undefined;
       const definitions = dictionary();
@@ -139,9 +140,9 @@ function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: 
         if (budget.stringLength > 120_000) return undefined;
         const normalized = normalizeStrictNode(definition, budget, objectDepth);
         if (normalized === undefined) return undefined;
-        defineData(definitions, name, normalized);
+        definitions[name] = normalized;
       }
-      defineData(result, key, definitions);
+      result[key] = definitions;
       continue;
     }
     if (key === 'anyOf') {
@@ -152,26 +153,18 @@ function normalizeStrictNode(value: unknown, budget: StrictBudget, objectDepth: 
         if (normalized === undefined) return undefined;
         choices.push(normalized);
       }
-      defineData(result, key, choices);
+      result[key] = choices;
       continue;
     }
     if (key !== 'items') continue;
     const normalized = normalizeStrictNode(nested, budget, objectDepth);
     if (normalized === undefined) return undefined;
-    defineData(result, key, normalized);
+    result[key] = normalized;
   }
   return result;
 }
 
 function dictionary(): Record<string, unknown> {
+  // Schema fields and literal keys such as "__proto__" must always be own data.
   return Object.create(null) as Record<string, unknown>;
-}
-
-function defineData(record: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(record, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
 }

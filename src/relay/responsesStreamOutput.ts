@@ -7,7 +7,9 @@ type TextKind = 'output_text' | 'refusal' | 'summary_text' | 'reasoning_text';
 /** Deltas and snapshots describe the same indexed parts. Only publish their unseen suffixes. */
 export class ResponsesStreamOutput {
   private readonly replay = new ResponsesReplayCollector();
-  private readonly published = new Map<string, string>();
+  private readonly published: Record<TextKind, string[][]> = {
+    output_text: [], refusal: [], summary_text: [], reasoning_text: [],
+  };
   private readonly closed = new Set<number>();
   private nextItem = 0;
   private nextMessagePart = 0;
@@ -41,8 +43,9 @@ export class ResponsesStreamOutput {
       if (event.type?.endsWith('.done')) this.nextMessagePart++;
     } else if (item?.type === 'reasoning' && event.delta) {
       const partIndex = event.summary_index ?? event.content_index ?? 0;
-      const part = event.type === 'response.reasoning_summary_text.delta' ? item.summary?.[partIndex] : item.content?.[partIndex];
-      if (part) this.publish(index, partIndex, part.type, part.text, event.delta);
+      const summary = event.type === 'response.reasoning_summary_text.delta';
+      const part = summary ? item.summary?.[partIndex] : item.content?.[partIndex];
+      if (part) this.publish(index, partIndex, summary ? 'summary_text' : 'reasoning_text', part.text, event.delta);
     }
   }
 
@@ -66,8 +69,8 @@ export class ResponsesStreamOutput {
 
   private publish(index: number, partIndex: number, kind: TextKind, text: string | undefined, delta?: string): void {
     if (!text) return;
-    const key = `${index}/${kind}/${partIndex}`;
-    const prior = this.published.get(key) ?? '';
+    const published = this.published[kind][index] ??= [];
+    const prior = published[partIndex] ?? '';
     let suffix = delta;
     // In-order deltas are append-only. Avoid rescanning the accumulated text on every token.
     if (!suffix || prior.length + suffix.length !== text.length) {
@@ -78,7 +81,7 @@ export class ResponsesStreamOutput {
     if (kind === 'output_text') this.callbacks.onContent(suffix);
     else if (kind === 'refusal') this.callbacks.onRefusal?.(suffix);
     else this.callbacks.onReasoning(suffix);
-    this.published.set(key, text);
+    published[partIndex] = text;
     this.parts++;
   }
 }

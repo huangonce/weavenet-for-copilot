@@ -1,5 +1,6 @@
 import type { CanonicalChatMessage } from './canonicalRequest';
 import { estimateTextTokens } from './helpers';
+import { utf8ByteLength } from '../utf8';
 
 export const VISION_DESCRIPTION_TOKENS_PER_IMAGE = 1_024;
 const MAX_VISION_DESCRIPTION_IMAGES = 8;
@@ -44,20 +45,24 @@ export function truncateVisionDescription(
   description: string,
   tokenBudget: number,
   frame: (description: string) => string,
+  maxBytes = Infinity,
 ): string {
   if (tokenBudget <= 0) return '';
+  const fits = (text: string) => (maxBytes === Infinity || utf8ByteLength(text) <= maxBytes)
+    && estimateTextTokens(text) <= tokenBudget;
   const value = description.trim();
   const complete = frame(value);
-  if (estimateTextTokens(complete) <= tokenBudget) return complete;
+  if (fits(complete)) return complete;
   let framed = frame('…');
-  if (estimateTextTokens(framed) > tokenBudget) return '';
-  const characters = Array.from(value);
-  let lower = 0;
-  let upper = characters.length;
+  if (!fits(framed)) return '';
+  let lower = 1;
+  let upper = value.length - 1;
   while (lower <= upper) {
     const middle = Math.floor((lower + upper) / 2);
-    const candidate = frame(`${characters.slice(0, middle).join('').trimEnd()}…`);
-    if (estimateTextTokens(candidate) <= tokenBudget) {
+    // Search UTF-16 offsets, but only frame complete code points.
+    const cut = value.codePointAt(middle - 1)! > 0xffff ? middle - 1 : middle;
+    const candidate = frame(`${value.slice(0, cut).trimEnd()}…`);
+    if (fits(candidate)) {
       framed = candidate;
       lower = middle + 1;
     } else {

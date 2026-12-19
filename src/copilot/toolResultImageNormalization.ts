@@ -1,23 +1,14 @@
 import * as vscode from 'vscode';
 import { t } from '../l10n';
-import {
-  createCanonicalSnapshot,
-  isCanonicalImagePart,
-} from './canonicalRequest';
+import { createCanonicalSnapshot, isCanonicalImagePart } from './canonicalRequest';
 import type {
   CanonicalChatMessage,
   CanonicalChatRequestSnapshot,
-  CanonicalDataPart,
   CanonicalInputPart,
-  CanonicalToolResultContentPart,
+  CanonicalToolResultPart,
 } from './canonicalRequest';
 
 export const IMAGE_ONLY_TOOL_RESULT_TEXT = '[Image output attached in the following user message.]';
-
-interface DeferredUserMessage {
-  readonly content: CanonicalInputPart[];
-  readonly name?: string;
-}
 
 /**
  * Relay tool-result fields are text-only. Preserve each tool result as text and
@@ -28,160 +19,92 @@ interface DeferredUserMessage {
 export function normalizeToolResultBatches(
   snapshot: CanonicalChatRequestSnapshot,
 ): CanonicalChatRequestSnapshot {
-  if (!hasToolPart(snapshot)) return snapshot;
-
   const messages: CanonicalChatMessage[] = [];
-  const pendingToolCalls = new Set<string>();
-  let pendingAssistantMessageIndex: number | undefined;
-  const deferredUserMessages: DeferredUserMessage[] = [];
+  const pending = new Set<string>();
+  const deferred: CanonicalChatMessage[] = [];
+  let assistantIndex = 0;
+  let changed = false;
 
-  const flushDeferredUserMessages = (): void => {
-    for (const deferred of deferredUserMessages) {
-      messages.push(createMessage('user', deferred.content, deferred.name));
+  const finishBatch = (): void => {
+    // At the next assistant turn or EOF, discard only unanswered calls.
+    if (pending.size) {
+      const assistant = messages[assistantIndex];
+      const content = assistant.content.filter(part => part.kind !== 'toolCall' || !pending.has(part.callId));
+      if (content.length) messages[assistantIndex] = createMessage('assistant', content, assistant.name);
+      else messages.splice(assistantIndex, 1);
+      pending.clear();
+      changed = true;
     }
-    deferredUserMessages.length = 0;
-  };
-
-  const discardUnansweredToolCalls = (): void => {
-    if (pendingAssistantMessageIndex === undefined || pendingToolCalls.size === 0) return;
-    const assistantMessage = messages[pendingAssistantMessageIndex];
-    const content = assistantMessage.content.filter((part) =>
-      part.kind !== 'toolCall' || !pendingToolCalls.has(part.callId));
-    if (content.length === 0) messages.splice(pendingAssistantMessageIndex, 1);
-    else messages[pendingAssistantMessageIndex] = createMessage(
-      assistantMessage.role,
-      content,
-      assistantMessage.name,
-    );
-  };
-
-  const endPendingBatch = (): void => {
-    discardUnansweredToolCalls();
-    flushDeferredUserMessages();
-    pendingToolCalls.clear();
-    pendingAssistantMessageIndex = undefined;
+    if (deferred.length) {
+      messages.push(...deferred);
+      deferred.length = 0;
+    }
   };
 
   for (const message of snapshot.messages) {
-    const startsNewAssistantTurn = message.role === 'assistant';
-    if (startsNewAssistantTurn) {
-      // A later assistant turn is a hard history boundary. If malformed or
-      // partial history omitted a tool result, remove that unanswered call and
-      // replay deferred user content before starting the new turn.
-      endPendingBatch();
+    if (message.role === 'assistant') {
+      if (pending.size) finishBatch();
+      assistantIndex = messages.length;
     }
 
-    // OpenAI converters emit ordinary user content before tool outputs from
-    // the same canonical message, while Claude requires tool_result blocks to
-    // lead the user turn that answers tool_use. Delay all non-result user parts
-    // in a pending batch so every matching output reaches the relay first.
-    // Deferred text and images retain their source order.
-    const inPendingUserBatch = message.role === 'user' && pendingToolCalls.size > 0;
-    const deferredContent: CanonicalInputPart[] = [];
-    const content: CanonicalInputPart[] = [];
-    for (const part of message.content) {
+    // Copy only messages requiring reordering. A text-only tool result can
+    // usually stay in the original frozen message after its ID is checked.
+    const answering = message.role === 'user' && pending.size > 0;
+    let results: CanonicalInputPart[] | undefined;
+    let later: CanonicalInputPart[] | undefined;
+    for (let i = 0; i < message.content.length; i++) {
+      const part = message.content[i];
       if (part.kind === 'toolCall') {
-        assertUniquePendingToolCall(part.callId, pendingToolCalls);
-        pendingToolCalls.add(part.callId);
-        content.push(part);
-        continue;
+        if (message.role !== 'assistant') throw unmatchedToolError();
+        if (pending.has(part.callId)) {
+          throw new vscode.LanguageModelError(t('Tool call IDs in one pending batch must be unique to promote image tool results safely.'));
+        }
+        pending.add(part.callId);
+      } else if (part.kind === 'toolResult') {
+        if (!answering || !pending.delete(part.callId)) throw unmatchedToolError();
+        if (snapshot.hasImages && part.content.some(isCanonicalImagePart)) {
+          results ??= message.content.slice(0, i);
+          results.push(stripToolResultImages(part, later ??= []));
+        } else results?.push(part);
+      } else if (answering) {
+        results ??= message.content.slice(0, i);
+        (later ??= []).push(part);
       }
-      if (part.kind !== 'toolResult') {
-        if (inPendingUserBatch) deferredContent.push(part);
-        else content.push(part);
-        continue;
-      }
-
-      if (message.role !== 'user' || !pendingToolCalls.has(part.callId)) {
-        throw new vscode.LanguageModelError(
-          t('A tool result must match one earlier, unique, unconsumed assistant tool call.'),
-        );
-      }
-
-      const result = stripToolResultImages(part);
-      content.push(result.part);
-      deferredContent.push(...result.images);
-      pendingToolCalls.delete(part.callId);
     }
-
-    if (deferredContent.length > 0) {
-      deferredUserMessages.push({ content: deferredContent, name: message.name });
+    if (results && later) {
+      messages.push(createMessage('user', results, message.name));
+      deferred.push(createMessage('user', later, message.name));
+      changed = true;
+    } else {
+      messages.push(message);
     }
-
-    messages.push(contentMatches(message.content, content)
-      ? message
-      : createMessage(message.role, content, message.name));
-    if (startsNewAssistantTurn && pendingToolCalls.size > 0) {
-      pendingAssistantMessageIndex = messages.length - 1;
-    }
-
-    if (pendingToolCalls.size === 0) {
-      flushDeferredUserMessages();
-      pendingAssistantMessageIndex = undefined;
-    }
+    if (!pending.size && deferred.length) finishBatch();
   }
-
-  // Fail-safe for truncated histories: remove unanswered calls, but never
-  // silently discard user content or images already present in the history.
-  endPendingBatch();
-  return createCanonicalSnapshot(messages);
+  finishBatch();
+  return changed ? createCanonicalSnapshot(messages) : snapshot;
 }
 
-function hasToolPart(snapshot: CanonicalChatRequestSnapshot): boolean {
-  return snapshot.messages.some((message) =>
-    message.content.some((part) => part.kind === 'toolCall' || part.kind === 'toolResult'));
+function unmatchedToolError(): vscode.LanguageModelError {
+  return new vscode.LanguageModelError(t('A tool result must match one earlier, unique, unconsumed assistant tool call.'));
 }
 
-function stripToolResultImages(
-  part: Extract<CanonicalInputPart, { kind: 'toolResult' }>,
-): {
-  readonly part: Extract<CanonicalInputPart, { kind: 'toolResult' }>;
-  readonly images: readonly CanonicalDataPart[];
-} {
-  const images: CanonicalDataPart[] = [];
-  const content: CanonicalToolResultContentPart[] = [];
-  for (const nested of part.content) {
-    if (isCanonicalImagePart(nested)) images.push(nested);
-    else content.push(nested);
-  }
-  if (images.length === 0) return { part, images };
-  if (!content.some((nested) => nested.kind === 'text' && nested.value.trim())) {
+function stripToolResultImages(part: CanonicalToolResultPart, later: CanonicalInputPart[]): CanonicalToolResultPart {
+  const content = part.content.filter(nested => nested.kind === 'text');
+  for (const nested of part.content) if (isCanonicalImagePart(nested)) later.push(nested);
+  if (!content.some(nested => nested.value.trim())) {
     content.push(Object.freeze({ kind: 'text' as const, value: IMAGE_ONLY_TOOL_RESULT_TEXT }));
   }
-  return {
-    part: Object.freeze({
-      kind: 'toolResult' as const,
-      callId: part.callId,
-      content: Object.freeze(content),
-    }),
-    images: Object.freeze(images),
-  };
-}
-
-function assertUniquePendingToolCall(callId: string, pendingToolCalls: ReadonlySet<string>): void {
-  if (pendingToolCalls.has(callId)) {
-    throw new vscode.LanguageModelError(
-      t('Tool call IDs in one pending batch must be unique to promote image tool results safely.'),
-    );
-  }
-}
-
-function contentMatches(
-  original: readonly CanonicalInputPart[],
-  replacement: readonly CanonicalInputPart[],
-): boolean {
-  return original.length === replacement.length
-    && original.every((part, index) => part === replacement[index]);
+  return Object.freeze({ ...part, content: Object.freeze(content) });
 }
 
 function createMessage(
   role: CanonicalChatMessage['role'],
-  content: readonly CanonicalInputPart[],
+  content: CanonicalInputPart[],
   name?: string,
 ): CanonicalChatMessage {
   return Object.freeze({
     role,
-    content: Object.freeze([...content]),
+    content: Object.freeze(content),
     ...(name === undefined ? {} : { name }),
   });
 }

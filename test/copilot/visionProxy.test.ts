@@ -288,6 +288,22 @@ describe('vision proxy resolution', () => {
     expect(resolved.replayEntries).toHaveLength(2);
   });
 
+  it('restricts a tool screenshot layout to its exact source part even when another part repeats its ID', async () => {
+    const model = describer();
+    const cache = new VisionDescriptionCache();
+    const result = await resolve([
+      assistant(new vscode.LanguageModelToolCallPart('call', 'capture', {})),
+      user(
+        new vscode.LanguageModelToolResultPart('call', [image(), new vscode.LanguageModelTextPart('source')]),
+        new vscode.LanguageModelToolResultPart('call', [new vscode.LanguageModelTextPart('unrelated data')]),
+      ),
+    ], cache, vi.fn().mockResolvedValue(model));
+    const { prompt } = vi.mocked(model.describe).mock.calls[0][0];
+    expect(prompt).toContain('"source"');
+    expect(prompt).not.toContain('unrelated data');
+    cache.releasePending(result.pendingCacheWrites);
+  });
+
   it('preserves direct and tool-result image ownership in the same message', async () => {
     const model = describer();
     vi.mocked(model.describe).mockResolvedValueOnce('Direct screenshot.').mockResolvedValueOnce('Tool screenshot.');
@@ -663,6 +679,46 @@ describe('vision proxy resolution', () => {
 describe('vision task context, history replay and token budgets', () => {
   const identity = 'a'.repeat(64);
 
+  it('keeps an image-only follow-up independent of the preceding task and its cache', async () => {
+    const cache = new VisionDescriptionCache();
+    const task = 'Private instructions for the previous screenshot';
+    const model = describer('Independent caption');
+    const earlier = await resolve([user(image()), user(new vscode.LanguageModelTextPart(task))], cache);
+    cache.commitAll(earlier.pendingCacheWrites);
+    const next = await resolve([
+      user(new vscode.LanguageModelTextPart(task)),
+      assistant(new vscode.LanguageModelTextPart('Previous task complete')),
+      user(image()),
+    ], cache, vi.fn().mockResolvedValue(model));
+    expect(model.describe).toHaveBeenCalledOnce();
+    expect(vi.mocked(model.describe).mock.calls[0][0].prompt).not.toContain(task);
+    expect(next.pendingCacheWrites[0].key).not.toBe(earlier.pendingCacheWrites[0].key);
+    cache.releasePending(next.pendingCacheWrites);
+  });
+
+  it('only carries a tool screenshot task through contiguous assistant tool rounds', async () => {
+    const model = describer();
+    const chain = [
+      assistant(new vscode.LanguageModelToolCallPart('first', 'lookup', {})),
+      user(new vscode.LanguageModelToolResultPart('first', [new vscode.LanguageModelTextPart('private result')])),
+      assistant(new vscode.LanguageModelToolCallPart('next', 'capture', {})),
+      user(new vscode.LanguageModelToolResultPart('next', [image()])),
+    ];
+    for (const current of [user(new vscode.LanguageModelTextPart('New request')), user(image(2))]) {
+      const cache = new VisionDescriptionCache();
+      const result = await resolve([
+        user(new vscode.LanguageModelTextPart('Unrelated earlier request')),
+        assistant(new vscode.LanguageModelTextPart('Done')),
+        current, ...chain,
+      ], cache, vi.fn().mockResolvedValue(model));
+      const { prompt } = vi.mocked(model.describe).mock.calls.at(-1)![0];
+      expect(prompt).not.toContain('Unrelated earlier request');
+      expect(prompt).not.toContain('private result');
+      if (current.content[0] instanceof vscode.LanguageModelTextPart) expect(prompt).toContain('New request');
+      cache.releasePending(result.pendingCacheWrites);
+    }
+  });
+
   it('includes a following user task and restores the same source-turn description after cache loss', async () => {
     const cache = new VisionDescriptionCache();
     const model = describer('The highlighted total is 123.45.');
@@ -727,7 +783,8 @@ describe('vision task context, history replay and token budgets', () => {
     expect(getDescriber).not.toHaveBeenCalled();
   });
 
-  it.each(['unframed text', framedDescription('caption').replace('UTF-8', 'invalid'),
+  it.each(['unframed text', framedDescription('caption').replace('UTF-8', 'invalid'), framedDescription('   '),
+    framedDescription('caption').replace('next 9 ', 'next 10 ').replace('"caption"', '\r"caption"'),
     framedDescription('caption').replace('"caption"', '{"caption":true}')])('ignores invalid replay framing %#', async invalid => {
     const cache = new VisionDescriptionCache();
     const source = [user(image())];

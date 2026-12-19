@@ -64,6 +64,19 @@ describe('vision description budget', () => {
     expect(truncateVisionDescription('description', 0, frame)).toBe('');
   });
 
+  it('keeps the longest complete prefix that fits both escaped bytes and estimated tokens', () => {
+    const description = '😀𠮷漢a\n"\\\u0000 abc 😀𠮷 literal text';
+    const points = Array.from(description);
+    const candidates = points.map((_, i) => frame(`${points.slice(0, i).join('').trimEnd()}…`));
+    candidates.push(frame(description));
+    for (const bytes of [100, 110, 120, 130, 160]) {
+      for (const tokens of [24, 26, 30, 32, 40, 100]) {
+        const expected = candidates.findLast(text => Buffer.byteLength(text) <= bytes && estimateTextTokens(text) <= tokens);
+        expect(truncateVisionDescription(description, tokens, frame, bytes)).toBe(expected ?? '');
+      }
+    }
+  });
+
   it('counts canonical text and tools separately from images', () => {
     const messages = [
       { role: vscode.LanguageModelChatMessageRole.Assistant, name: undefined,

@@ -74,8 +74,8 @@ describe('catalog identity compatibility', () => {
     expect(persisted).toBe(createHmac('sha256', 'pepper').update('credential\0key\0catalog\0').update(serialized).digest('hex'));
     const original = createHash('sha256').update(JSON.stringify({ artifactIdentity: persisted, model: 'shared', apiType: 'responses' })).digest('hex');
     const model = fromConfiguredModel({ id: 'shared', apiType: 'responses' });
-    expect(legacyReplayIdentity(config, model, 'key', 'pepper')).toBe(original);
-    expect(legacyReplayIdentity(config, model, 'changed', 'pepper')).not.toBe(original);
+    expect(legacyReplayIdentity(persisted, model)).toBe(original);
+    expect(legacyReplayIdentity(catalogArtifactRevision(config, 'changed', 'pepper'), model)).not.toBe(original);
     expect(catalogArtifactRevision(config, 'other-key', 'pepper')).not.toBe(persisted);
   });
 
