@@ -58,6 +58,34 @@ function convertClaudeMessages(
 }
 
 describe('chat request conversion', () => {
+  it('preserves plain and empty text shapes on the two OpenAI routes', () => {
+    const messages = [
+      userMessage(new vscode.LanguageModelTextPart('')),
+      vscode.LanguageModelChatMessage.Assistant(''),
+      userMessage(new vscode.LanguageModelTextPart('hello '), new vscode.LanguageModelTextPart('world')),
+      vscode.LanguageModelChatMessage.Assistant('answer'),
+    ];
+    expect(convertMessages(messages, true)).toEqual([
+      { role: 'user', content: '' }, { role: 'user', content: 'hello world' }, { role: 'assistant', content: 'answer' },
+    ]);
+    expect(convertResponsesInput(messages, true).input).toEqual([
+      { role: 'user', content: '' },
+      { role: 'assistant', content: [{ type: 'output_text', text: '' }] },
+      { role: 'user', content: 'hello world' },
+      { role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] },
+    ]);
+  });
+
+  it('merges long Claude runs across discarded tool-only turns without changing block order or cache markers', () => {
+    const parts = Array.from({ length: 1_024 }, (_, i) => vscode.LanguageModelChatMessage.User(`part ${i}`));
+    parts.splice(512, 0, vscode.LanguageModelChatMessage.Assistant([new vscode.LanguageModelToolCallPart('lost', 'read', {})]));
+    const { messages } = convertClaudeMessages(parts, { supportsImageInput: false, promptCaching: true });
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toEqual(Array.from({ length: 1_024 }, (_, i) => ({
+      type: 'text', text: `part ${i}`, ...(i === 1023 ? { cache_control: { type: 'ephemeral' } } : {}),
+    })));
+  });
+
   it('converts assistant text and tool calls, then emits tool results', () => {
     const messages = [{
       role: vscode.LanguageModelChatMessageRole.Assistant,

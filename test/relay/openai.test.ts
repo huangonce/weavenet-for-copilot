@@ -65,6 +65,15 @@ describe('OpenAI response parsing', () => {
     expect(cb.onOpenAIFinishReason).toHaveBeenCalledWith('stop');
   });
 
+  it.each(['{"limit":[1e999]}', JSON.stringify('{"limit":[-1e999]}')])('rejects a numeric overflow before releasing the batch %#', args => {
+    const { cb, pending, state, delta } = toolBudgetHarness();
+    delta({ index: 0, id: 'good', function: { name: 'search', arguments: '{}' } });
+    const call = `{"index":1,"id":"bad","function":{"name":"search","arguments":${args}}}`;
+    const line = `data: {"choices":[{"delta":{"tool_calls":[${call}]},"finish_reason":"tool_calls"}]}`;
+    expect(() => processOpenAISseLine(line, pending, cb, state)).toThrow('invalid tool call arguments');
+    expect(cb.onToolCall).not.toHaveBeenCalled();
+  });
+
   it('assembles incremental tool arguments', () => {
     const cb = callbacks();
     const state = { responseParts: 0, started: false, sawFinishReason: false };

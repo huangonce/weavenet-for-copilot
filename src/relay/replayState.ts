@@ -35,15 +35,20 @@ export class ReplayBudget {
 
 export function replayDisplayText(state: ProtocolReplayState): string {
   if (state.apiType === 'chat-completions') return typeof state.chat?.content === 'string' ? state.chat.content : '';
-  if (state.apiType === 'messages') return (state.claude ?? []).flatMap((block) => block.type === 'text' ? [block.text] : []).join('');
-  return (state.responses ?? []).flatMap((item) => item.type === 'message'
-    ? (item.content ?? []).map((part) => part.type === 'refusal' ? part.refusal ?? '' : part.text ?? '') : []).join('');
+  let text = '';
+  if (state.apiType === 'messages') {
+    for (const block of state.claude ?? []) if (block.type === 'text') text += block.text;
+  } else {
+    for (const item of state.responses ?? []) {
+      if (item.type !== 'message') continue;
+      for (const part of item.content ?? []) text += part.type === 'refusal' ? part.refusal ?? '' : part.text ?? '';
+    }
+  }
+  return text;
 }
 
-export function cloneReplayState<T>(value: T): T {
+export function cloneReplayState<T>(value: T, budget = new ReplayBudget()): T {
   const serialized = JSON.stringify(value);
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_PROTOCOL_REPLAY_BYTES) {
-    throw new Error('Protocol replay state exceeds the bounded response limit.');
-  }
+  budget.reserve(serialized);
   return JSON.parse(serialized) as T;
 }

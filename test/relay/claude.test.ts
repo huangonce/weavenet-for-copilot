@@ -346,10 +346,22 @@ describe('Claude tool completion integrity', () => {
     expect(cb.onClaudeAssistantContent).toHaveBeenCalledExactlyOnceWith([start.content_block]);
   });
 
-  it.each(['{"secret":"unfinished', '[]', 'null', '1'])('rejects invalid completed input without publishing or exposing it: %j', async input => {
+  it.each(['{"secret":"unfinished', '[]', 'null', '1', '{"limits":[1e999]}'])('rejects invalid completed input without publishing or exposing it: %j', async input => {
     const cb = { ...callbacks(), onClaudeAssistantContent: vi.fn() };
     await expect(processClaudeStream(response([start, delta(input), stop, reason('tool_use'), { type: 'message_stop' }]), cb, 1_000))
       .rejects.toMatchObject({ name: 'RelayStreamError', message: 'Relay Claude stream failed - received invalid tool call arguments' });
+    expect(cb.onToolCall).not.toHaveBeenCalled();
+    expect(cb.onClaudeAssistantContent).not.toHaveBeenCalled();
+  });
+
+  it.each(['stream', 'full'])('rejects overflowing numbers in a %s tool input before they become null', async mode => {
+    const cb = { ...callbacks(), onClaudeAssistantContent: vi.fn() };
+    const block = JSON.stringify(start.content_block).replace('"input":{}', '"input":{"limits":[-1e999]}');
+    const result = mode === 'stream'
+      ? processClaudeStream(response([`{"type":"content_block_start","index":0,"content_block":${block}}`,
+        stop, reason('tool_use'), { type: 'message_stop' }]), cb, 1_000)
+      : processClaudeFullResponse(new Response(`{"content":[${block}],"stop_reason":"tool_use"}`), cb);
+    await expect(result).rejects.toThrow('invalid tool call arguments');
     expect(cb.onToolCall).not.toHaveBeenCalled();
     expect(cb.onClaudeAssistantContent).not.toHaveBeenCalled();
   });

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { fitUtf8WithEllipsis, truncateUtf8, truncateUtf8WithEllipsis, utf8ByteLength } from '../src/utf8';
+import { fitUtf8WithEllipsis, jsonStringBytes, truncateUtf8, truncateUtf8WithEllipsis, utf8ByteLength } from '../src/utf8';
+
+it('counts the exact JSON bytes of ordinary strings, escapes and split surrogate pairs', () => {
+  for (const value of ['', 'ASCII', '汉😀', '"\\', '\n\t\0\u001f', '\ud800', '\udc00', '\u2028\u2029']) {
+    expect(jsonStringBytes(value)).toBe(Buffer.byteLength(JSON.stringify(value)));
+  }
+});
 
 describe('utf8 truncation', () => {
   it('counts bytes, not UTF-16 code units', () => {

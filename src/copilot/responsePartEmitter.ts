@@ -22,7 +22,7 @@ interface BufferedPart {
  * an unbounded string.
  */
 export class ResponsePartEmitter {
-  private readonly pending: BufferedPart[] = [];
+  private pending: BufferedPart[] = [];
   private pendingCharacters = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private timerFailure: unknown;
@@ -67,7 +67,7 @@ export class ResponsePartEmitter {
   private enqueue(kind: BufferedPartKind, value: string): void {
     this.throwTimerFailure();
     if (!value) return;
-    const last = this.pending.at(-1);
+    const last = this.pending[this.pending.length - 1];
     if (last?.kind === kind) last.value += value;
     else this.pending.push({ kind, value });
     this.pendingCharacters += value.length;
@@ -94,15 +94,12 @@ export class ResponsePartEmitter {
 
   private flushPending(): void {
     if (this.pending.length === 0) return;
-    const parts = this.pending.splice(0);
+    const parts = this.pending;
+    this.pending = [];
     this.pendingCharacters = 0;
     for (const part of parts) {
-      if (part.kind === 'text') {
-        this.progress.report(new vscode.LanguageModelTextPart(part.value));
-      } else {
-        const thinking = createThinkingPart(part.value);
-        if (thinking) this.progress.report(thinking);
-      }
+      const output = part.kind === 'text' ? new vscode.LanguageModelTextPart(part.value) : createThinkingPart(part.value);
+      if (output) this.progress.report(output);
     }
   }
 

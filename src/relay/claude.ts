@@ -5,6 +5,7 @@ import { MAX_PROTOCOL_REPLAY_ITEMS, ReplayBudget } from './replayState';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
 import { fetchWithResponseTimeout, MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES, readResponseText, readSseStream, responseDiagnosticsMetadata, throwIfNotOk } from './http';
 import { relayEndpointUrl } from './url';
+import { parseRelayToolArguments, stringifyRelayToolInput } from './toolArguments';
 import type { ClaudeRequest, ClaudeStreamEvent, StreamCallbacks, ToolCall } from './types';
 
 interface ClaudeParseState {
@@ -251,7 +252,7 @@ function processClaudeSseData(
       id: event.content_block.id ?? '',
       type: 'function',
       function: { name: event.content_block.name ?? '', arguments: '' },
-      argumentsFallback: JSON.stringify(event.content_block.input === undefined ? {} : event.content_block.input),
+      argumentsFallback: stringifyRelayToolInput('Claude', event.content_block.input),
       stopped: false,
     };
     if (tools.size >= MAX_PROTOCOL_REPLAY_ITEMS) throw createRelayStreamError('Claude', 'received too many tool calls');
@@ -307,7 +308,7 @@ export async function processClaudeFullResponse(
       tools.set(index, {
         id: block.id ?? '',
         type: 'function',
-        function: { name: block.name ?? '', arguments: JSON.stringify(block.input === undefined ? {} : block.input) },
+        function: { name: block.name ?? '', arguments: stringifyRelayToolInput('Claude', block.input) },
         stopped: true,
       } as PendingClaudeToolCall);
     }
@@ -363,13 +364,7 @@ function completedClaudeTools(tools: Map<number, ToolCall>, stopReason: string |
     const pending: PendingClaudeToolCall = tool;
     // Empty deltas on a no-argument tool preserve the initial input.
     const args = tool.function.arguments.trim() ? tool.function.arguments : pending.argumentsFallback ?? '';
-    let input: unknown;
-    try {
-      input = JSON.parse(args);
-    } catch {
-      throw createRelayStreamError('Claude', 'received invalid tool call arguments');
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) throw createRelayStreamError('Claude', 'received invalid tool call arguments');
+    const input = parseRelayToolArguments('Claude', args);
     if (ids.has(tool.id)) throw createRelayStreamError('Claude', 'received duplicate tool call IDs');
     ids.add(tool.id);
     const call: ToolCall = { id: tool.id, type: 'function', function: { name: tool.function.name, arguments: args } };

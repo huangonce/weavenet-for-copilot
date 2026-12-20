@@ -24,11 +24,10 @@ export class ClaudeReplayCollector {
         this.blocks.set(index, { type: 'tool_use' });
         return;
       }
-      const block = cloneReplayState(event.content_block);
+      const block = cloneReplayState(event.content_block, this.budget);
       if (!['text', 'thinking', 'redacted_thinking'].includes(block.type ?? '')) {
         throw new Error('Claude returned an unsupported content block for replay.');
       }
-      this.budget.reserveJson(block);
       this.blocks.set(index, block);
       return;
     }

@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isHighSurrogate, jsonStringBytes } from '../utf8';
 import { createRelayStreamError } from './errors';
+import { parseRelayToolArguments } from './toolArguments';
 import type { ResponsesMessageOutputContentPart, ResponsesOutputItem, ResponsesOutputItemFunctionCall, ResponsesStreamEvent } from './types';
 import { cloneReplayState, MAX_PROTOCOL_REPLAY_ITEMS, ReplayBudget } from './replayState';
 
@@ -36,17 +38,22 @@ export class ResponsesReplayCollector {
       if (item?.type !== 'reasoning') return;
       const partIndex = event.summary_index ?? event.content_index ?? 0;
       if (!Number.isInteger(partIndex) || partIndex < 0 || partIndex >= MAX_PROTOCOL_REPLAY_ITEMS) throw new Error('Invalid Responses reasoning index.');
-      const delta = event.delta ?? '';
-      this.appendBytes(index, delta);
-      if (event.type === 'response.reasoning_summary_text.delta') {
-        const parts = item.summary ??= [];
-        while (parts.length <= partIndex) parts.push({ type: 'summary_text', text: '' });
-        parts[partIndex].text += delta;
-      } else {
-        const parts = item.content ??= [];
-        while (parts.length <= partIndex) parts.push({ type: 'reasoning_text', text: '' });
-        parts[partIndex].text += delta;
+      const summary = event.type === 'response.reasoning_summary_text.delta';
+      const field = summary ? 'summary' : 'content';
+      const type = summary ? 'summary_text' : 'reasoning_text';
+      if (!item[field]) this.adjustBytes(index, `,"${field}":[]`.length);
+      const parts: { type: 'summary_text' | 'reasoning_text'; text: string }[] = item[field] ??= [];
+      if (!Array.isArray(parts)) throw createRelayStreamError('Responses', 'received invalid reasoning parts');
+      if (parts.length <= partIndex) {
+        const added = partIndex + 1 - parts.length;
+        this.adjustBytes(index, added * `,{"type":"${type}","text":""}`.length - Number(!parts.length));
+        while (parts.length <= partIndex) parts.push({ type, text: '' });
       }
+      const part = parts[partIndex];
+      if (part?.type !== type || typeof part.text !== 'string') throw createRelayStreamError('Responses', 'received invalid reasoning part');
+      const delta = event.delta ?? '';
+      this.appendBytes(index, part.text, delta);
+      part.text += delta;
       return index;
     } else if (event.type === 'response.function_call_arguments.done' || event.type === 'response.function_call_arguments.delta') {
       this.consumeArguments(event);
@@ -78,7 +85,7 @@ export class ResponsesReplayCollector {
       }
       if (seen.has(item.call_id)) throw createRelayStreamError('Responses', 'received duplicate function call IDs');
       seen.add(item.call_id);
-      parseArguments(item.arguments);
+      parseRelayToolArguments('Responses', item.arguments);
       if (item.status === 'in_progress') item.status = 'completed';
     }
     const result = cloneReplayState(ordered.map(([, item]) => item));
@@ -104,13 +111,16 @@ export class ResponsesReplayCollector {
     if (this.functionPhases.get(index) === 'final') {
       throw createRelayStreamError('Responses', 'received invalid or late function arguments');
     }
-    this.appendBytes(index, delta);
+    this.appendBytes(index, item.arguments, delta);
     item.arguments += delta;
   }
 
-  private appendBytes(index: number, delta: string): void {
+  private appendBytes(index: number, prior: string, delta: string): void {
     if (typeof delta !== 'string') throw createRelayStreamError('Responses', 'received invalid output delta');
-    this.adjustBytes(index, Buffer.byteLength(delta));
+    // Two escaped lone surrogates (12 bytes) may join into one code point (4 bytes).
+    const first = delta.charCodeAt(0);
+    const joined = first >= 0xdc00 && first <= 0xdfff && isHighSurrogate(prior.charCodeAt(prior.length - 1));
+    this.adjustBytes(index, jsonStringBytes(delta) - 2 - (joined ? 8 : 0));
   }
 
   private adjustBytes(index: number, change: number): void {
@@ -134,7 +144,7 @@ export class ResponsesReplayCollector {
     if (!item.arguments?.trim()) item.arguments = prior?.arguments ?? '';
     else if (phase === 'final' && prior && item.arguments !== prior.arguments) {
       // A repeated final snapshot may format the same JSON differently.
-      if (!isDeepStrictEqual(parseArguments(prior.arguments), parseArguments(item.arguments))) {
+      if (!isDeepStrictEqual(parseRelayToolArguments('Responses', prior.arguments), parseRelayToolArguments('Responses', item.arguments))) {
         throw createRelayStreamError('Responses', 'received inconsistent function call arguments');
       }
     } else if (added && prior?.arguments) item.arguments = prior.arguments;
@@ -175,8 +185,7 @@ export class ResponsesReplayCollector {
     if (done && !value.startsWith(prior)) throw createRelayStreamError('Responses', 'completed output disagrees with streamed text');
     if (!done && prior && previous) {
       // Regular text deltas need only their own escaped size, not a new part.
-      const bytes = /["\\\u0000-\u001f\ud800-\udfff]/u.test(value) ? Buffer.byteLength(JSON.stringify(value)) - 2 : Buffer.byteLength(value);
-      this.adjustBytes(index, bytes);
+      this.appendBytes(index, prior, value);
       if (refusal) previous.refusal = prior + value;
       else previous.text = prior + value;
       return index;
@@ -265,16 +274,6 @@ export class ResponsesReplayCollector {
     this.nextIndex = Math.max(this.nextIndex, index + 1);
     return index;
   }
-}
-
-function parseArguments(value: string): object {
-  let parsed: unknown;
-  try { parsed = JSON.parse(value); }
-  catch { throw createRelayStreamError('Responses', 'received invalid function call arguments'); }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw createRelayStreamError('Responses', 'received invalid function call arguments');
-  }
-  return parsed;
 }
 
 function messagePartText(part: ResponsesMessageOutputContentPart | undefined): string | undefined {

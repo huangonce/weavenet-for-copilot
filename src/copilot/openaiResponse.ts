@@ -6,7 +6,7 @@ import {
   supportsImageInputForRoutedModel,
   supportsToolCallingForModel,
 } from '../relay/models';
-import type { ChatRequest, ReasoningEffort, ResponsesRequest } from '../relay/types';
+import type { ChatRequest, ReasoningEffort, ResponsesOutputItem, ResponsesRequest, ToolCall } from '../relay/types';
 import {
   convertMessages,
   convertResponsesInput,
@@ -17,13 +17,9 @@ import { resolveDeveloperRole, resolveOpenAIRequestCapabilities } from './reques
 import type { DebugLogger } from './requestDiagnostics';
 import { formatResponsesMetadata, responsesCacheDiagnostic, ResponsesCacheBaselines, ResponsesCacheDiagnostics } from './responsesCacheDiagnostics';
 import { resolveCacheCapabilities } from './modelCapabilities';
-import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
-import type { ProtocolReplayState } from '../relay/replayState';
+import { cloneReplayState, ReplayBudget, replayDisplayText, type ProtocolReplayState } from '../relay/replayState';
 import { hasProtocolReplayCarrier, publishProtocolTurn, reconcileProtocolText, warnProtocolReplayUnavailable } from './protocolState';
-import type { ResponsesOutputItem, ToolCall } from '../relay/types';
-import { runResponseLifecycle } from './responseLifecycle';
-
-import type { ProtocolResponseContext } from './responseLifecycle';
+import { runResponseLifecycle, type ProtocolResponseContext } from './responseLifecycle';
 
 let cacheDiagnostics: ResponsesCacheDiagnostics | undefined;
 const cacheBaselines = new ResponsesCacheBaselines();
@@ -47,9 +43,7 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
     resolveDeveloperRole(routedModel),
     replayReasoningContent, context.protocolIdentity, routedModel.openai?.imageCompatibility === 'legacy-relay',
   );
-  const hasImageInput = convertedMessages.some((message) =>
-    Array.isArray(message.content) && message.content.some((part) => part.type === 'image_url'));
-  const { sampling, reasoningEffort, tokenLimit, useImageHints } = resolveOpenAIRequestCapabilities(context, hasImageInput);
+  const { sampling, reasoningEffort, tokenLimit, useImageHints } = resolveOpenAIRequestCapabilities(context, messages.hasImages);
   // Standard images keep supported parameters. A relay-specific omission
   // policy must be selected explicitly instead of overriding every image request.
   const request: ChatRequest = {
@@ -108,8 +102,7 @@ export async function provideOpenAIResponse(context: ProtocolResponseContext): P
         },
         onToolCall: (toolCall) => {
           diagnostics.onToolCall();
-          replayBudget.reserveJson(toolCall);
-          pendingTools.push(cloneReplayState(toolCall));
+          pendingTools.push(cloneReplayState(toolCall, replayBudget));
         },
       }, token, routedModel.openai?.clientRequestId === true);
     } catch (error) {
@@ -154,9 +147,7 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
     encryptedReasoning, context.protocolIdentity,
     { leadingInstructionsAsDeveloper: resolveDeveloperRole(routedModel) },
   );
-  const hasImageInput = input.some((item) =>
-    'content' in item && Array.isArray(item.content) && item.content.some((part) => part.type === 'input_image'));
-  const { sampling, reasoningEffort, reasoningSummary, tokenLimit, useImageHints } = resolveOpenAIRequestCapabilities(context, hasImageInput);
+  const { sampling, reasoningEffort, reasoningSummary, tokenLimit, useImageHints } = resolveOpenAIRequestCapabilities(context, messages.hasImages);
   const compare = useImageHints && cache.compare && replayAvailable && options.includeEncryptedThinking !== false;
   const comparisonId = compare ? cacheBaselines.lookup(messages, context.protocolIdentity) : undefined;
   const request: ResponsesRequest = {
@@ -233,19 +224,16 @@ export async function provideResponsesResponse(context: ProtocolResponseContext)
     }, token, routedModel.openai?.clientRequestId === true);
     if (token.isCancellationRequested) throw new vscode.CancellationError();
     if (!outputItems) throw new Error('Responses completed without its protocol replay payload.');
+    const replay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'responses',
+      displayText: replyText, responses: outputItems };
+    const displayText = reconcileProtocolText(output, replyText, replayDisplayText(replay));
     if (terminal === 'incomplete') {
-      const partialReplay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'responses',
-        displayText: replyText, responses: outputItems.filter((item) => item.type === 'message') };
-      replyText = reconcileProtocolText(output, replyText, replayDisplayText(partialReplay));
       throw new Error(incompleteReason
         ? t('Responses response was truncated (incomplete). Reason: {0}.', incompleteReason)
         : t('Responses response was truncated (incomplete).'));
     }
-    const savedItems = outputItems;
-    const replay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'responses', displayText: replyText, responses: savedItems };
-    replyText = reconcileProtocolText(output, replyText, replayDisplayText(replay));
     publishProtocolTurn(output, token, {
-      ...replay, displayText: replyText, ...(baseline ? { cacheBaseline: baseline.reference } : {}),
+      ...replay, displayText, ...(baseline ? { cacheBaseline: baseline.reference } : {}),
     }, replayAvailable && options.includeEncryptedThinking !== false);
   });
   if (!token.isCancellationRequested) baseline?.commit();

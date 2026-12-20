@@ -69,6 +69,18 @@ describe('Claude signed thinking round trips', () => {
     { type: 'text', text: 'Checking.' },
     { type: 'tool_use', id: 'call_1', name: 'ping', input: { q: 'docs' } },
   ];
+  it('keeps host tool input independent of its signed replay snapshot', async () => {
+    const input = { values: [null, 1e308, '1e999'] };
+    const tool = { ...blocks[3], input };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ content: [tool], stop_reason: 'tool_use' }));
+    const current = context('messages');
+    await provideClaudeResponse(current);
+    const part = current.parts.find(part => part instanceof vscode.LanguageModelToolCallPart);
+    expect(part?.input).toEqual(input);
+    (part!.input as typeof input).values[1] = 0;
+    expect(state(current.parts).claude).toEqual([tool]);
+  });
+
   it('preserves signed and redacted blocks exactly through full response, host history and the second request', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ content: blocks, stop_reason: 'tool_use' }))
       .mockResolvedValueOnce(json({ content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' }));
@@ -449,6 +461,18 @@ describe('Responses phase and message boundaries', () => {
     const snapshot = snapshotChatRequest([assistant(new LanguageModelThinkingPart('', undefined, { [PROTOCOL_REPLAY_METADATA_KEY]: replay }), new vscode.LanguageModelToolCallPart('call_1', 'ping', {}))] as never);
     expect(convertResponsesInput(snapshot, false, true, true, false, A).input[0]).toMatchObject({ type: 'reasoning', content: [{ type: 'reasoning_text', text: 'FULL_REASONING' }] });
   });
+  it('keeps reasoning text without forwarding an unrequested opaque payload', () => {
+    const item = { type: 'reasoning' as const, id: 'rs', summary: [], encrypted_content: 'opaque',
+      content: [{ type: 'reasoning_text' as const, text: 'reason' }] };
+    const replay: ProtocolReplayState = { version: 1, identity: A, apiType: 'responses', displayText: '', responses: [item] };
+    const snapshot = snapshotChatRequest([assistant(new LanguageModelThinkingPart('', undefined,
+      { [PROTOCOL_REPLAY_METADATA_KEY]: replay }))] as never);
+    const plain = convertResponsesInput(snapshot, false, true, true, false, A);
+    expect(plain.input).toEqual([{ type: 'reasoning', id: 'rs', summary: [], content: item.content }]);
+    expect(convertResponsesInput(snapshot, false, true, true, true, A).input).toEqual([item]);
+    expect(convertResponsesInput(snapshot, false, false, true, false, A).input).toEqual([]);
+  });
+
   it('does not replay encrypted state through either a bound or old unbound carrier after identity changes', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ status: 'completed', output: [
       { type: 'reasoning', id: 'rs_A', encrypted_content: 'OPAQUE_A', summary: [] },
@@ -550,6 +574,17 @@ describe('protocol state coherence and cancellation', () => {
     const current = context('responses');
     await expect(provideResponsesResponse(current)).rejects.toThrow();
     expect(current.parts.some(part => part instanceof vscode.LanguageModelToolCallPart)).toBe(false);
+  });
+
+  it.each([true, false])('rejects a tool batch with an oversized second ID even when replay=%s', async includeEncryptedThinking => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ status: 'completed', output: [
+      { type: 'function_call', call_id: 'first', name: 'ping', arguments: '{}' },
+      { type: 'function_call', call_id: '界'.repeat(171), name: 'ping', arguments: '{}' },
+    ] }));
+    const current = context('responses');
+    current.options = { ...current.options, includeEncryptedThinking };
+    await expect(provideResponsesResponse(current)).rejects.toThrow('512 UTF-8 bytes');
+    expect(current.parts).toEqual([]);
   });
 
   it('enforces the metadata state bound before tools are released', async () => {

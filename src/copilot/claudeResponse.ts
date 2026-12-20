@@ -3,18 +3,14 @@ import type { ExtensionConfig } from '../config/config';
 import { RelayClient } from '../relay/client';
 import { isClaudeTruncated } from '../relay/claude';
 import { supportsImageInputForRoutedModel, supportsToolCallingForModel } from '../relay/models';
-import type { ClaudeRequest } from '../relay/types';
+import type { ClaudeContentBlock, ClaudeRequest } from '../relay/types';
 import { convertClaudeMessages, convertClaudeTools } from './convert';
 import { validateClaudePrefixes } from './claudePrefix';
 import { resolveClaudeRequestCapabilities } from './requestCapabilities';
 import type { DebugLogger } from './requestDiagnostics';
-import { cloneReplayState, ReplayBudget, replayDisplayText } from '../relay/replayState';
-import type { ProtocolReplayState } from '../relay/replayState';
+import { cloneReplayState, ReplayBudget, replayDisplayText, type ProtocolReplayState } from '../relay/replayState';
 import { hasProtocolReplayCarrier, publishProtocolTurn, reconcileProtocolText, warnProtocolReplayUnavailable } from './protocolState';
-import type { ClaudeContentBlock } from '../relay/types';
-import { runResponseLifecycle } from './responseLifecycle';
-
-import type { ProtocolResponseContext } from './responseLifecycle';
+import { runResponseLifecycle, type ProtocolResponseContext } from './responseLifecycle';
 
 export async function provideClaudeResponse(context: ProtocolResponseContext): Promise<void> {
   const { config, routedModel, messages, options, token, apiKey, debug } = context;
@@ -106,20 +102,18 @@ export async function provideClaudeResponse(context: ProtocolResponseContext): P
     }, token);
     if (token.isCancellationRequested) throw new vscode.CancellationError();
     if (!replyContent) throw new Error('Claude completed without its protocol replay payload.');
+    const replay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'messages',
+      displayText: replyText, claude: replyContent, claudePrefix: signedPrefix };
+    const displayText = reconcileProtocolText(output, replyText, replayDisplayText(replay));
     if (isClaudeTruncated(stopReason)) {
-      const partialText = replyContent.filter((block) => block.type === 'text').map((block) => block.text).join('');
-      replyText = reconcileProtocolText(output, replyText, partialText);
       throw new Error(stopReason === 'pause_turn'
         ? 'Claude paused the turn (pause_turn); continuation is unsupported. Partial output was retained, but the response is not complete.'
         : `Claude response was truncated (${stopReason}). Partial output was retained, but the response is not complete.`);
     }
-    const savedBlocks = replyContent;
-    const replay: ProtocolReplayState = { version: 1, identity: context.protocolIdentity, apiType: 'messages', displayText: replyText, claude: savedBlocks, claudePrefix: signedPrefix };
-    replyText = reconcileProtocolText(output, replyText, replayDisplayText(replay));
     if (stopReason !== 'tool_use' && replyContent.some(block => block.type === 'tool_use')) {
       throw new vscode.LanguageModelError('Claude tool calls require a tool_use stop reason.');
     }
-    publishProtocolTurn(output, token, { ...replay, displayText: replyText }, replayAvailable && options.includeEncryptedThinking !== false);
+    publishProtocolTurn(output, token, { ...replay, displayText }, replayAvailable && options.includeEncryptedThinking !== false);
   });
 }
 

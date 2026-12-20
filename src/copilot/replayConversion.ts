@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { t } from '../l10n';
-import type { CanonicalChatMessage, CanonicalChatRequestSnapshot, CanonicalInputPart } from './canonicalRequest';
+import type { CanonicalChatMessage, CanonicalChatRequestSnapshot, CanonicalInputPart, CanonicalToolCallPart } from './canonicalRequest';
 import { canonicalToolInput } from './canonicalRequest';
 import type { ApiType } from '../config/config';
 import type { ProtocolReplayState } from '../relay/replayState';
@@ -50,6 +50,26 @@ function sameJson(actual: unknown, expected: unknown): boolean {
     && sameJson((actual as Record<string, unknown>)[key], (expected as Record<string, unknown>)[key]));
 }
 
+/** Use the same order and arguments for host publication and subsequent history checks. */
+export function forEachReplayTool(
+  state: ProtocolReplayState,
+  visit: (id: string | undefined, name: string, input: string | object) => void,
+): void {
+  if (state.apiType === 'messages') {
+    for (const block of state.claude ?? []) {
+      if (block.type !== 'tool_use') continue;
+      if (!block.input || typeof block.input !== 'object' || Array.isArray(block.input)) {
+        throw new vscode.LanguageModelError('Relay returned invalid tool call arguments.');
+      }
+      visit(block.id, block.name, block.input);
+    }
+  } else if (state.apiType === 'chat-completions') {
+    for (const call of state.chat?.tool_calls ?? []) visit(call.id, call.function.name, call.function.arguments);
+  } else {
+    for (const item of state.responses ?? []) if (item.type === 'function_call') visit(item.call_id, item.name, item.arguments);
+  }
+}
+
 /** Match the visible history as well as identity; never resurrect deleted/edited tool calls. */
 export function matchingReplayStates(message: CanonicalChatMessage, apiType: ApiType, identity?: string): readonly ProtocolReplayState[] {
   if (message.role !== 'assistant' || !identity) return [];
@@ -63,7 +83,12 @@ export function matchingReplayStates(message: CanonicalChatMessage, apiType: Api
   }
   if (!states.length) return [];
   if (foreign) replayMismatch();
-  const tools = message.content.filter(part => part.kind === 'toolCall');
+  const tools: CanonicalToolCallPart[] = [];
+  let displayText = '';
+  for (const part of message.content) {
+    if (part.kind === 'toolCall') tools.push(part);
+    else if (part.kind === 'text') displayText += part.value;
+  }
   let index = 0;
   const checkTool = (id: string | undefined, name: string, input: unknown) => {
     const tool = tools[index++];
@@ -77,15 +102,8 @@ export function matchingReplayStates(message: CanonicalChatMessage, apiType: Api
   for (const state of states) {
     if (replayDisplayText(state) !== state.displayText) replayMismatch();
     expectedText += state.displayText;
-    if (state.apiType === 'messages') {
-      for (const block of state.claude ?? []) if (block.type === 'tool_use') checkTool(block.id, block.name, block.input);
-    } else if (state.apiType === 'chat-completions') {
-      for (const call of state.chat?.tool_calls ?? []) checkTool(call.id, call.function.name, call.function.arguments);
-    } else {
-      for (const item of state.responses ?? []) if (item.type === 'function_call') checkTool(item.call_id, item.name, item.arguments);
-    }
+    forEachReplayTool(state, checkTool);
   }
-  const displayText = message.content.filter(part => part.kind === 'text').map(part => part.value).join('');
   if (index !== tools.length || displayText !== expectedText) replayMismatch();
   return states;
 }

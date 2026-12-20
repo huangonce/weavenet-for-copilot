@@ -22,6 +22,7 @@ mock._compile(ts.transpileModule(fs.readFileSync(mockPath, 'utf8'), {
 
 const originalLoad = Module._load;
 let metadata, cache, chat, helpers, prefixes, canonical, replay, carrier, registry, schema, vision, responses, batches;
+let convert, protocol, emitter, visionReplay;
 try {
   Module._load = function (name, parent, isMain) {
     return name === 'vscode' ? mock.exports : originalLoad.call(this, name, parent, isMain);
@@ -39,6 +40,10 @@ try {
   vision = require(path.join(compiledRoot, 'copilot/visionBudget.js'));
   responses = require(path.join(compiledRoot, 'relay/responsesReplay.js'));
   batches = require(path.join(compiledRoot, 'copilot/toolResultImageNormalization.js'));
+  convert = require(path.join(compiledRoot, 'copilot/convert.js'));
+  protocol = require(path.join(compiledRoot, 'copilot/protocolState.js'));
+  emitter = require(path.join(compiledRoot, 'copilot/responsePartEmitter.js'));
+  visionReplay = require(path.join(compiledRoot, 'copilot/visionReplay.js'));
 } finally {
   Module._load = originalLoad;
 }
@@ -160,7 +165,7 @@ const history = Array.from({ length: 128 }, (_, i) => {
 measure('responses-tool-history', { turns: history.length }, () => {
   const snapshot = canonical.snapshotChatRequest(history);
   return snapshot.messages.map(message => replay.matchingReplayStates(message, 'responses', identity));
-}, result => result.forEach((states, i) => assert.equal(states[0].responses[0].call_id, `call_${i}`)));
+}, result => result.forEach((states, i) => assert.equal(states[0].responses[0].call_id, `call_${i}`)), 7, 5);
 
 const directory = Array.from({ length: 2_000 }, (_, index) => {
   const id = `model-${String((index * 17) % 2000).padStart(4, '0')}`;
@@ -208,11 +213,61 @@ measure('responses-part-completion', { parts: 128, bytesPerPart: text.length }, 
   assert.equal(result.length, 1);
   assert.equal(result[0].content.length, 128);
   for (const part of result[0].content) assert.equal(part.text, text);
+}, 7, 20);
+
+const adjacent = canonical.snapshotChatRequest(Array.from({ length: 1024 }, (_, i) => LanguageModelChatMessage.User(`chunk ${i}`)));
+measure('claude-adjacent-messages', { messages: adjacent.messages.length },
+  () => convert.convertClaudeMessages(adjacent, { supportsImageInput: false }), result => {
+    assert.equal(result.messages.length, 1);
+    result.messages[0].content.forEach((part, i) => assert.equal(part.text, `chunk ${i}`));
+    assert.equal(result.messages[0].content.length, adjacent.messages.length);
+  }, 7, 5);
+
+const conversation = canonical.snapshotChatRequest(Array.from({ length: 512 }, (_, i) => [
+  LanguageModelChatMessage.User(`question ${i}`), LanguageModelChatMessage.Assistant(`answer ${i}`),
+]).flat());
+for (const [name, convertHistory] of [
+  ['chat', () => convert.convertMessages(conversation, false, true, true, identity)],
+  ['responses', () => convert.convertResponsesInput(conversation, false, true, true, false, identity).input],
+]) {
+  measure(`${name}-text-history`, { messages: conversation.messages.length }, convertHistory, result => {
+    assert.equal(result.length, conversation.messages.length);
+    assert.equal(result[0].content, 'question 0');
+    const last = result.at(-1).content;
+    assert.equal(typeof last === 'string' ? last : last[0].text, 'answer 511');
+  }, 7, 20);
+}
+
+const toolArgument = JSON.stringify({ body: 'x'.repeat(512 * 1024) });
+const turn = { version: 1, apiType: 'responses', identity, displayText: '',
+  responses: [{ type: 'function_call', call_id: 'call', name: 'write_file', arguments: toolArgument }] };
+measure('responses-tool-publication', { bytes: Buffer.byteLength(toolArgument) }, () => {
+  const parts = [];
+  const output = new emitter.ResponsePartEmitter({ report: part => parts.push(part) });
+  protocol.publishProtocolTurn(output, { isCancellationRequested: false }, turn, true);
+  return parts;
+}, parts => {
+  assert.equal(parts.length, 2);
+  assert.deepEqual(carrier.decodeHostReplayMetadata(parts[0].metadata.encrypted_content).weavenetProtocolReplay, turn);
+  assert.equal(parts[1].callId, 'call');
+  assert.equal(JSON.stringify(parts[1].input), toolArgument);
 });
 
+const captions = Array.from({ length: 4 }, (_, i) => ({ key: String(i).repeat(64), text: `image ${i} ` + 'x'.repeat(4096) }));
+const visionHistory = canonical.snapshotChatRequest(Array.from({ length: 128 }, () =>
+  LanguageModelChatMessage.Assistant([new LanguageModelThinkingPart('', undefined, {
+    weavenetVisionReplay: { version: 1, identity, entries: captions },
+  })])));
+measure('vision-history', { turns: 128, imagesPerTurn: captions.length },
+  () => visionReplay.collectVisionReplayEntries(visionHistory, identity), result => {
+    assert.equal(result.size, captions.length);
+    for (const entry of captions) assert.equal(result.get(entry.key), entry.text);
+  }, 7, 5);
+
 const sourceHashes = Object.fromEntries(['metadata/openrouterFallback.js', 'relay/openai.js', 'copilot/helpers.js', 'copilot/claudePrefix.js',
+  'relay/replayState.js', 'utf8.js', ...(fs.existsSync(path.join(compiledRoot, 'relay/toolArguments.js')) ? ['relay/toolArguments.js'] : []),
   'copilot/modelRegistry.js', 'relay/models.js', 'relay/schema.js', 'copilot/visionBudget.js', 'relay/responsesReplay.js',
-  'copilot/toolResultImageNormalization.js',
+  'copilot/toolResultImageNormalization.js', 'copilot/convert.js', 'copilot/protocolState.js', 'copilot/responsePartEmitter.js', 'copilot/visionReplay.js',
   'copilot/canonicalRequest.js', 'copilot/replayConversion.js', 'copilot/hostReplayCarrier.js'].map(file =>
   [file, createHash('sha256').update(fs.readFileSync(path.join(compiledRoot, file))).digest('hex')]));
 process.stdout.write(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch,

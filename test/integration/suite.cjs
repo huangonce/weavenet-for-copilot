@@ -552,6 +552,21 @@ async function checkLiveRequestPaths(extension) {
     }
 
     await checkCancelledToolRequest(provider, modelFor('mock-chat'), tool, recorded, relayControl);
+    const cancellation = new vscode.CancellationTokenSource();
+    const received = [];
+    try {
+      await assert.rejects(provider.provideLanguageModelChatResponse(modelFor('mock-chat'),
+        [vscode.LanguageModelChatMessage.User('cancel during flush')], { tools: [tool] }, {
+          report(part) {
+            received.push(part);
+            cancellation.cancel();
+          },
+        }, cancellation.token), error => error instanceof vscode.CancellationError);
+      assert.equal(received.length, 1, 'Synchronous cancellation must stop the current batch before the next part.');
+      assert.ok(!(received[0] instanceof vscode.LanguageModelToolCallPart));
+    } finally {
+      cancellation.dispose();
+    }
 
     for (const [suffix, endpoint] of [
       ['mock-chat', '/v1/chat/completions'], ['mock-claude', '/v1/messages'], ['mock-responses', '/v1/responses'],
@@ -737,6 +752,13 @@ async function checkReviewedToolBoundaries(provider, modelFor, recorded, control
     { type: 'content_block_stop', index: 1 },
   ];
   const cases = [
+    { label: 'Responses nested replay carrier before a tool', model: 'mock-responses', tools: 0, fails: true,
+      body: sseBody([
+        { type: 'response.completed', response: { status: 'completed', output: [
+          { type: 'reasoning', id: 'rs', encrypted_content: 'weavenet-replay:v1:AAAA', summary: [] },
+          { ...RESPONSES_TOOL, name: 'nested', arguments: '{"a":{"a":1}}' },
+        ] } },
+      ]) },
     { label: 'Responses conflicting text after a pending tool', model: 'mock-responses', tools: 0, fails: true,
       body: sseBody([
         { type: 'response.output_item.done', output_index: 0, item: { ...RESPONSES_TOOL, name: 'nested', arguments: '{"a":{"a":1}}' } },
@@ -788,6 +810,8 @@ async function checkReviewedToolBoundaries(provider, modelFor, recorded, control
       body: sseBody([...claudeEvents('{"a":{"a":1}}'), { type: 'message_delta', delta: { stop_reason: 'unknown_reason' } }, { type: 'message_stop' }]) },
     { label: 'Claude DONE with explicit tool_use', model: 'mock-claude', tools: 1,
       body: sseBody([...claudeEvents('{"a":{"a":1}}'), { type: 'message_delta', delta: { stop_reason: 'tool_use' } }]) + 'data: [DONE]\n\n' },
+    { label: 'Claude overflowing tool input', model: 'mock-claude', tools: 0, fails: true,
+      body: sseBody([...claudeEvents('{"a":{"a":1e999}}'), { type: 'message_delta', delta: { stop_reason: 'tool_use' } }, { type: 'message_stop' }]) },
     { label: 'Claude truncated tool input', model: 'mock-claude', tools: 0, fails: true,
       body: sseBody([...claudeEvents('{"a":{"a":'), { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, { type: 'message_stop' }]) },
   ];

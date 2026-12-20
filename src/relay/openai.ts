@@ -5,6 +5,7 @@ import { fetchWithResponseTimeout, MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BY
 import type { RelayErrorResponse } from './http';
 import type { ChatRequest, OpenAIFullResponse, StreamCallbacks, StreamChunk, ToolCall } from './types';
 import { relayEndpointUrl } from './url';
+import { parseRelayToolArguments, stringifyRelayToolInput } from './toolArguments';
 
 export interface OpenAIRequestOptions {
   readonly baseUrl: string;
@@ -331,7 +332,7 @@ function mergeToolCallDeltas(
       args += fragment;
       end = fragment.charCodeAt(fragment.length - 1);
     } else if (fragment != null && typeof fragment !== 'string') {
-      const snapshot = JSON.stringify(fragment);
+      const snapshot = stringifyRelayToolInput('OpenAI', fragment);
       pendingBytes += Buffer.byteLength(snapshot) - Buffer.byteLength(args);
       args = snapshot;
       end = args.charCodeAt(args.length - 1);
@@ -394,13 +395,7 @@ function validateToolCall(toolCall: ToolCall): void {
   }
   if (typeof toolCall.function.arguments !== 'string') throw createRelayStreamError('OpenAI', 'received invalid tool call arguments');
   const argumentsValue = toolCall.function.arguments.trim();
-  if (!argumentsValue) return;
-  try {
-    const parsed: unknown = JSON.parse(argumentsValue);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
-  } catch {
-    throw createRelayStreamError('OpenAI', 'received invalid tool call arguments');
-  }
+  if (argumentsValue) parseRelayToolArguments('OpenAI', argumentsValue);
 }
 
 export function validateOpenAIFinishReason(reason: string | undefined, toolCalls: number): void {

@@ -19,6 +19,7 @@ import { sanitizeJsonSchema, toStrictJsonSchema } from '../relay/schema';
 import {
   canonicalToolInput,
   isCanonicalImagePart,
+  normalizeImageMediaType,
 } from './canonicalRequest';
 import type {
   CanonicalChatRequestSnapshot,
@@ -29,8 +30,8 @@ import type {
   CanonicalToolResultContentPart,
 } from './canonicalRequest';
 
-const CLAUDE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
-const OPENAI_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+export { normalizeImageMediaType as normalizeClaudeImageMediaType } from './canonicalRequest';
+
 /** Thinking models reject empty reasoning_text, so tool calls without recoverable thinking need a stand-in. */
 const REASONING_PLACEHOLDER = '(reasoning omitted)';
 /**
@@ -60,9 +61,14 @@ export function convertMessages(
   const result: ChatMessage[] = [];
 
   for (const message of messages) {
-    const canonicalRole = mapRole(message.role);
-    const role = canonicalRole === 'system' && supportsDeveloperRole ? 'developer' : canonicalRole;
+    const role = message.role === 'system' && supportsDeveloperRole ? 'developer' : message.role;
     assertRolePartCompatibility(message.role, message.content, 'OpenAI Chat Completions');
+    const only = message.content.length === 1 ? message.content[0] : undefined;
+    if (only?.kind === 'text') {
+      if (role !== 'assistant') result.push({ role, content: only.value });
+      else if (only.value) result.push({ role, content: only.value, ...(replayReasoningContent ? { reasoning_content: '' } : {}) });
+      continue;
+    }
     if ((role === 'system' || role === 'developer') && message.content.some(isCanonicalImagePart)) {
       if (!supportsImageInput) throw unsupportedImageCapabilityError('OpenAI Chat Completions');
       throw unsupportedImageRoleError('OpenAI Chat Completions', role);
@@ -75,8 +81,8 @@ export function convertMessages(
       }
       continue;
     }
-    const foreign = hasForeignProtocolState(message, 'chat-completions', protocolIdentity);
-    if (replayReasoningContent && foreign && message.content.some(part => part.kind === 'toolCall')) {
+    const foreign = replayReasoningContent && hasForeignProtocolState(message, 'chat-completions', protocolIdentity);
+    if (foreign && message.content.some(part => part.kind === 'toolCall')) {
       throw new vscode.LanguageModelError(t('Thinking tool history belongs to a different model or connection. Start a new conversation.'));
     }
     let reasoningContent = '';
@@ -117,7 +123,7 @@ export function convertMessages(
           },
         });
       } else if (part.kind === 'thinking') {
-        if (!foreign) reasoningContent += part.value;
+        if (replayReasoningContent && !foreign) reasoningContent += part.value;
       } else assertNever(part);
     }
 
@@ -198,7 +204,7 @@ export function convertResponsesInput(
   let inPreamble = leadingInstructionsAsDeveloper;
 
   for (const message of messages) {
-    const role = mapRole(message.role);
+    const { role } = message;
     assertRolePartCompatibility(message.role, message.content, 'OpenAI Responses');
     if (role === 'system') {
       const parts = inPreamble ? developerPrefixParts : instructionParts;
@@ -213,12 +219,21 @@ export function convertResponsesInput(
       continue;
     }
     inPreamble = false;
+    const only = message.content.length === 1 ? message.content[0] : undefined;
+    if (only?.kind === 'text') {
+      result.push({ role, content: role === 'user' ? only.value : [{ type: 'output_text', text: only.value }] });
+      continue;
+    }
     const replay = matchingReplayStates(message, 'responses', protocolIdentity);
     if (replay.length) {
       for (const state of replay) for (const item of state.responses ?? []) {
         if (item.type === 'reasoning') {
           if (encryptedReasoning && item.id && item.encrypted_content) result.push({ ...item, summary: item.summary ?? [] });
-          else if (replayReasoningContent && item.content?.length) result.push({ ...item, summary: item.summary ?? [] });
+          else if (replayReasoningContent && item.content?.length) {
+            const plain = { ...item, summary: item.summary ?? [] };
+            delete plain.encrypted_content;
+            result.push(plain);
+          }
         } else if (item.type === 'message') {
           const { phase, ...plain } = item;
           result.push({ ...plain, role: 'assistant', content: item.content ?? [],
@@ -227,38 +242,32 @@ export function convertResponsesInput(
       }
       continue;
     }
-    const foreign = hasForeignProtocolState(message, 'responses', protocolIdentity);
-    if (foreign && message.content.some(part => part.kind === 'toolCall')) {
-      throw new vscode.LanguageModelError(t('Responses tool history belongs to a different model or connection. Start a new conversation.'));
-    }
-    const allowLegacyEncrypted = !protocolIdentity && !foreign;
-    if (protocolIdentity && encryptedReasoning && message.content.some(part => part.kind === 'thinking' && part.encryptedContent)
-      && message.content.some(part => part.kind === 'toolCall')) {
-      throw new vscode.LanguageModelError(t('Unbound encrypted tool history cannot be reused safely. Start a new conversation.'));
-    }
-    const toolResults: ResponsesInputItem[] = [];
-
     if (role === 'assistant') {
+      const foreign = hasForeignProtocolState(message, 'responses', protocolIdentity);
+      if (foreign && message.content.some(part => part.kind === 'toolCall')) {
+        throw new vscode.LanguageModelError(t('Responses tool history belongs to a different model or connection. Start a new conversation.'));
+      }
+      const allowLegacyEncrypted = !protocolIdentity && !foreign;
+      if (protocolIdentity && encryptedReasoning && message.content.some(part => part.kind === 'thinking' && part.encryptedContent)
+        && message.content.some(part => part.kind === 'toolCall')) {
+        throw new vscode.LanguageModelError(t('Unbound encrypted tool history cannot be reused safely. Start a new conversation.'));
+      }
       // Items are emitted in their original interleaved order rather than
       // grouped by type, so replayed history matches the order the model
       // produced it in. A real reasoning item (carried across turns on the
       // thinking part) replays at its own position; the synthesized stand-in
       // stays directly in front of each group of tool calls, which is the
       // placement the relays requiring it expect.
-      const parts = [...message.content];
       let segment: ResponsesInputContentPart[] = [];
       let pendingThinking = '';
       let previousWasToolCall = false;
       const flushText = () => {
         if (segment.length === 0) return;
-        result.push({
-          role,
-          content: segment,
-        });
+        result.push({ role, content: segment });
         segment = [];
       };
 
-      for (const part of parts) {
+      for (const part of message.content) {
         if (part.kind === 'toolCall') {
           flushText();
           if (replayReasoningContent && !encryptedReasoning && !previousWasToolCall) {
@@ -280,28 +289,21 @@ export function convertResponsesInput(
         previousWasToolCall = false;
         if (part.kind === 'text') {
           segment.push({ type: 'output_text', text: part.value });
-        } else if (part.kind === 'toolResult') {
-          toolResults.push({
-            type: 'function_call_output',
-            call_id: part.callId,
-            output: stringifyToolResult(part.content),
-          });
         } else if (part.kind === 'thinking') {
           const replayed = encryptedReasoning && allowLegacyEncrypted ? encryptedReasoningItem(part) : undefined;
           if (replayed) {
             flushText();
             result.push(replayed);
-          } else {
-            if (!foreign) pendingThinking += part.value;
-          }
+          } else if (replayReasoningContent && !encryptedReasoning && !foreign) pendingThinking += part.value;
         } else if (part.kind === 'data') {
           requireCanonicalImage(part);
           if (!supportsImageInput) throw unsupportedImageCapabilityError('OpenAI Responses');
           throw unsupportedImageRoleError('OpenAI Responses', role);
-        } else assertNever(part);
+        } else if (part.kind !== 'toolResult') assertNever(part);
       }
       flushText();
     } else {
+      const toolResults: ResponsesInputItem[] = [];
       const contentParts: ResponsesInputContentPart[] = [];
       let textContent = '';
       for (const part of message.content) {
@@ -322,9 +324,7 @@ export function convertResponsesInput(
             image_url: `data:${imagePart.mediaType};base64,${imagePart.base64}`,
             detail: 'auto',
           });
-        } else if (part.kind === 'toolCall') {
-          throw new vscode.LanguageModelError('A tool call cannot appear in a user message and cannot be sent safely.');
-        } else if (part.kind !== 'thinking') assertNever(part);
+        } else if (part.kind !== 'thinking' && part.kind !== 'toolCall') assertNever(part);
       }
       if (contentParts.length > 0) {
         result.push({
@@ -332,9 +332,8 @@ export function convertResponsesInput(
           content: contentParts.some((part) => part.type === 'input_image') ? contentParts : textContent,
         });
       }
+      result.push(...toolResults);
     }
-
-    result.push(...toolResults);
   }
 
   const developerPrefix = developerPrefixParts.join('\n\n');
@@ -363,36 +362,17 @@ export function convertResponsesTools(
   });
 }
 
-function mapRole(role: CanonicalMessageRole): 'system' | 'user' | 'assistant' {
-  if (role === 'assistant') {
-    return 'assistant';
-  }
-  if (role === 'system') {
-    return 'system';
-  }
-  if (role === 'user') return 'user';
-  throw unsupportedMessageRoleError();
-}
-
 function stringifyToolResult(content: readonly CanonicalToolResultContentPart[]): string {
-  if (content.some(isCanonicalImagePart)) {
-    throw new vscode.LanguageModelError(
-      'This Relay protocol cannot encode images inside tool results. Attach the image to a user message instead.',
-    );
-  }
   let result = '';
   for (const part of content) {
-    if (part.kind === 'text') {
-      result += part.value;
+    if (part.kind === 'data') {
+      throw new vscode.LanguageModelError(isCanonicalImagePart(part)
+        ? 'This Relay protocol cannot encode images inside tool results. Attach the image to a user message instead.'
+        : 'This Relay protocol cannot encode non-text data inside tool results. Return text instead.');
     }
+    result += part.value;
   }
-  if (result) return result;
-  if (content.some((part) => part.kind === 'data')) {
-    throw new vscode.LanguageModelError(
-      'This Relay protocol cannot encode non-text data inside tool results. Return text instead.',
-    );
-  }
-  return '';
+  return result;
 }
 
 function unsupportedImageRoleError(protocol: string, role: string): vscode.LanguageModelError {
@@ -407,10 +387,6 @@ function unsupportedImageCapabilityError(protocol: string): vscode.LanguageModel
   );
 }
 
-function unsupportedMessageRoleError(): vscode.LanguageModelError {
-  return new vscode.LanguageModelError('This message role is not supported and cannot be sent safely.');
-}
-
 function requireCanonicalImage(part: CanonicalDataPart): CanonicalDataPart {
   if (isCanonicalImagePart(part)) return part;
   throw new vscode.LanguageModelError(
@@ -423,7 +399,7 @@ function requireOpenAIImage(
   protocol: 'OpenAI Chat Completions' | 'OpenAI Responses',
 ): { readonly mediaType: string; readonly base64: string } {
   requireCanonicalImage(part);
-  const mediaType = normalizeImageMediaType(part.mimeType, OPENAI_IMAGE_TYPES);
+  const mediaType = normalizeImageMediaType(part.mimeType);
   if (!mediaType) {
     throw new vscode.LanguageModelError(
       `${protocol} accepts only JPEG, PNG, GIF, or WebP image attachments. Convert the image and try again.`,
@@ -437,6 +413,9 @@ function assertRolePartCompatibility(
   content: readonly CanonicalInputPart[],
   protocol: string,
 ): void {
+  if (role !== 'assistant' && role !== 'user' && role !== 'system') {
+    throw new vscode.LanguageModelError('This message role is not supported and cannot be sent safely.');
+  }
   for (const part of content) {
     if (part.kind === 'toolCall' && role !== 'assistant') {
       throw new vscode.LanguageModelError(`${protocol} cannot encode a tool call in a ${role} message.`);
@@ -471,30 +450,23 @@ export function convertClaudeMessages(
   options: ClaudeConversionOptions,
 ): { system?: string | ClaudeContentBlockText[]; messages: ClaudeMessage[] } {
   const messages = request.messages;
-  const result: ClaudeMessage[] = [];
+  const result: { role: ClaudeMessage['role']; content: ClaudeContentBlock[] }[] = [];
   const system: string[] = [];
   const pendingToolUseIds = new Set<string>();
-  let pendingToolUseMessage: ClaudeMessage | undefined;
+  let pendingIndex: number | undefined;
 
   const discardPendingToolUses = () => {
-    if (!pendingToolUseMessage || pendingToolUseIds.size === 0) {
-      pendingToolUseIds.clear();
-      pendingToolUseMessage = undefined;
-      return;
-    }
-    const content = toBlocks(pendingToolUseMessage.content).filter((block) =>
+    if (pendingIndex === undefined) return;
+    const message = result[pendingIndex];
+    message.content = message.content.filter((block) =>
       block.type !== 'tool_use' || !pendingToolUseIds.has(block.id));
-    pendingToolUseMessage.content = content;
-    if (content.length === 0) {
-      const index = result.indexOf(pendingToolUseMessage);
-      if (index >= 0) result.splice(index, 1);
-    }
+    if (!message.content.length) result.splice(pendingIndex, 1);
     pendingToolUseIds.clear();
-    pendingToolUseMessage = undefined;
+    pendingIndex = undefined;
   };
 
   for (const message of messages) {
-    const role = mapRole(message.role);
+    const { role } = message;
     assertRolePartCompatibility(message.role, message.content, 'Claude Messages');
     const blocks: ClaudeContentBlock[] = [];
     let textContent = '';
@@ -514,28 +486,24 @@ export function convertClaudeMessages(
     }
     for (const part of replay.length ? [] : message.content) {
       if (part.kind === 'text') {
-        textContent += part.value;
+        if (role === 'system') textContent += part.value;
         // Anthropic rejects empty text blocks.
-        if (part.value) blocks.push({ type: 'text', text: part.value });
+        else if (part.value) blocks.push({ type: 'text', text: part.value });
         interruptsToolChain = role === 'user';
       } else if (part.kind === 'toolCall') {
         blocks.push({ type: 'tool_use', id: part.callId, name: part.name, input: canonicalToolInput(part) });
         if (role === 'assistant') pendingToolUseIds.add(part.callId);
       } else if (part.kind === 'toolResult') {
-        if (part.content.some(isCanonicalImagePart)) {
-          throw new vscode.LanguageModelError(
-            'This Relay protocol cannot encode images inside tool results. Attach the image to a user message instead.',
-          );
-        }
-        if (role === 'user' && pendingToolUseIds.has(part.callId)) {
-          blocks.push({ type: 'tool_result', tool_use_id: part.callId, content: stringifyToolResult(part.content) });
-          pendingToolUseIds.delete(part.callId);
+        const content = stringifyToolResult(part.content);
+        if (pendingToolUseIds.delete(part.callId)) {
+          blocks.push({ type: 'tool_result', tool_use_id: part.callId, content });
+          if (!pendingToolUseIds.size) pendingIndex = undefined;
         }
       } else if (part.kind === 'data') {
         const imagePart = requireCanonicalImage(part);
         if (!options.supportsImageInput) throw unsupportedImageCapabilityError('Claude Messages');
         if (role !== 'user') throw unsupportedImageRoleError('Claude Messages', role);
-        const mediaType = normalizeClaudeImageMediaType(imagePart.mimeType);
+        const mediaType = normalizeImageMediaType(imagePart.mimeType);
         if (!mediaType) {
           throw new vscode.LanguageModelError(
             'Claude Messages accepts only JPEG, PNG, GIF, or WebP image attachments. Convert the image and try again.',
@@ -552,13 +520,19 @@ export function convertClaudeMessages(
     if (role === 'system') {
       if (textContent) system.push(textContent);
     } else if (blocks.length) {
-      result.push({ role: role === 'assistant' ? 'assistant' : 'user', content: blocks });
-      if (role === 'assistant' && pendingToolUseIds.size > 0) pendingToolUseMessage = result.at(-1);
-      if (role === 'user' && pendingToolUseIds.size === 0) pendingToolUseMessage = undefined;
+      if (role === 'assistant' && pendingToolUseIds.size > 0) pendingIndex = result.length;
+      result.push({ role, content: blocks });
     }
   }
   discardPendingToolUses();
-  const merged = mergeAdjacentClaudeMessages(result);
+  // Removing an unanswered tool can join two previously separated user turns.
+  // Append into our own arrays only after resolving those boundaries.
+  const merged: typeof result = [];
+  for (const message of result) {
+    const previous = merged.at(-1);
+    if (previous?.role === message.role) previous.content.push(...message.content);
+    else merged.push(message);
+  }
   if (options.promptCaching) applyLastTwoUserCacheControl(merged, options.cacheTTL ?? '5m');
   return {
     system: buildClaudeSystem(system.join('\n\n'), options.promptCaching, options.cacheTTL),
@@ -581,17 +555,6 @@ export function convertClaudeTools(
   return mapped;
 }
 
-export function normalizeClaudeImageMediaType(value: string): string | undefined {
-  return normalizeImageMediaType(value, CLAUDE_IMAGE_TYPES);
-}
-
-function normalizeImageMediaType(value: string, allowed: ReadonlySet<string>): string | undefined {
-  const normalized = value.trim().toLowerCase() === 'image/jpg'
-    ? 'image/jpeg'
-    : value.trim().toLowerCase();
-  return allowed.has(normalized) ? normalized : undefined;
-}
-
 export function applyLastTwoUserCacheControl(messages: ClaudeMessage[], ttl: '5m' | '1h'): void {
   let count = 0;
   for (let index = messages.length - 1; index >= 0 && count < 2; index--) {
@@ -604,23 +567,6 @@ export function applyLastTwoUserCacheControl(messages: ClaudeMessage[], ttl: '5m
     } as ClaudeContentBlock;
     count++;
   }
-}
-
-function mergeAdjacentClaudeMessages(messages: ClaudeMessage[]): ClaudeMessage[] {
-  const merged: ClaudeMessage[] = [];
-  for (const message of messages) {
-    const previous = merged.at(-1);
-    if (previous?.role === message.role) {
-      previous.content = [...toBlocks(previous.content), ...toBlocks(message.content)];
-    } else {
-      merged.push(message);
-    }
-  }
-  return merged;
-}
-
-function toBlocks(content: string | ClaudeContentBlock[]): ClaudeContentBlock[] {
-  return typeof content === 'string' ? [{ type: 'text', text: content }] : content;
 }
 
 function buildClaudeSystem(

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { processResponsesFullResponse, processResponsesSseLine, processResponsesStream } from '../../src/relay/openaiResponses';
 import { ResponsesReplayCollector } from '../../src/relay/responsesReplay';
+import { MAX_PROTOCOL_REPLAY_BYTES } from '../../src/relay/replayState';
 import type { ResponsesOutputItemFunctionCall, ResponsesStreamEvent, StreamCallbacks } from '../../src/relay/types';
 
 const item: ResponsesOutputItemFunctionCall = {
@@ -78,6 +79,13 @@ describe('Responses function-call completion', () => {
     expect(callbacks.onToolCall).not.toHaveBeenCalled();
   });
 
+  it('withholds both tool calls and replay on a single overflowing argument', async () => {
+    const { callbacks, result } = fixture([itemDone({ arguments: '{"nested":{"q":1e999}}' }), { type: 'response.completed' }]);
+    await expect(result()).rejects.toThrow('invalid function call arguments');
+    expect(callbacks.onToolCall).not.toHaveBeenCalled();
+    expect(callbacks.onResponsesOutputItems).not.toHaveBeenCalled();
+  });
+
   it('retains ordered multi-part text without reserializing all earlier parts at each completion', () => {
     const collector = new ResponsesReplayCollector();
     const serialized = vi.spyOn(JSON, 'stringify');
@@ -102,6 +110,34 @@ describe('Responses function-call completion', () => {
     expect(() => {
       for (let i = 0; i < 16; i++) collector.consume({ ...textDone, content_index: i, text });
     }).toThrow('bounded response limit');
+  });
+
+  it.each(['response.reasoning_text.delta', 'response.reasoning_summary_text.delta', 'response.function_call_arguments.delta'])(
+    'charges escaped JSON bytes while accumulating %s', type => {
+      const collector = new ResponsesReplayCollector();
+      const delta = '\\'.repeat(128 * 1024);
+      expect(() => {
+        for (let i = 0; i < 16; i++) collector.consume({ type, output_index: 0, delta });
+      }).toThrow('bounded response limit');
+    });
+
+  it('charges sparse reasoning placeholders even when each delta is empty', () => {
+    const collector = new ResponsesReplayCollector();
+    expect(() => {
+      for (let i = 0; i < 300; i++) {
+        collector.consume({ type: 'response.reasoning_summary_text.delta', output_index: i, summary_index: 511, delta: '' });
+      }
+    }).toThrow('bounded response limit');
+  });
+
+  it('counts a surrogate pair split across reasoning deltas as a single code point at the byte limit', () => {
+    const collector = new ResponsesReplayCollector();
+    const event = { type: 'response.reasoning_text.delta', output_index: 0 };
+    collector.consume({ ...event, delta: '\ud83d' });
+    collector.consume({ ...event, delta: '\ude00' });
+    const bytes = Buffer.byteLength(JSON.stringify(collector.itemAt(0)));
+    collector.consume({ ...event, delta: 'x'.repeat(MAX_PROTOCOL_REPLAY_BYTES - bytes) });
+    expect(() => collector.consume({ ...event, delta: 'x' })).toThrow('bounded response limit');
   });
 
   it.each([

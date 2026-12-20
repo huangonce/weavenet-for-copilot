@@ -58,7 +58,50 @@ it('does not retry a rejected usage report or record a successful request', asyn
   expect(settlements(current)).toEqual([expect.stringContaining('OpenAI request failed:')]);
 });
 
+it('stops the remaining timed batch when the host cancels during its first report', async () => {
+  const current = context('responses');
+  current.progress.report = part => {
+    current.parts.push(part);
+    current.source.cancel();
+  };
+  const result = runResponseLifecycle(current, 'Responses', 1, 0, async output => {
+    output.text('first');
+    output.thinking('second');
+    output.text('third');
+    vi.advanceTimersByTime(100);
+  });
+  await expect(result).rejects.toBeInstanceOf(vscode.CancellationError);
+  expect(current.parts).toEqual([new vscode.LanguageModelTextPart('first')]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('does not count a request as successful when the host cancels during usage delivery', async () => {
+  const current = context('responses');
+  const stats = vi.spyOn(cacheStats, 'record');
+  current.progress.report = () => current.source.cancel();
+  await expect(runResponseLifecycle(current, 'Responses', 1, 0, async (_output, diagnostics) => {
+    diagnostics.onOpenAIUsage({ prompt_tokens: 10 });
+  })).rejects.toBeInstanceOf(vscode.CancellationError);
+  expect(stats).not.toHaveBeenCalled();
+  expect(settlements(current)).toEqual([expect.stringContaining('Responses request cancelled:')]);
+});
+
 describe.each(variants)('$apiType response lifecycle', ({ apiType, protocol, method, provide }) => {
+  it.each([true, false])('stops tools and metadata when displaying text cancels the turn, replay=%s', async replay => {
+    const current = context(apiType);
+    current.options = { ...current.options, includeEncryptedThinking: replay };
+    current.progress.report = part => {
+      current.parts.push(part);
+      current.source.cancel();
+    };
+    vi.spyOn(RelayClient.prototype, method).mockImplementation(async (_request: unknown, callbacks: StreamCallbacks) => {
+      emitPendingResponse(callbacks);
+    });
+    await expect(provide(current)).rejects.toBeInstanceOf(vscode.CancellationError);
+    expect(current.parts).toEqual([new vscode.LanguageModelTextPart('partial answer')]);
+    expect(settlements(current)).toEqual([expect.stringContaining(`${protocol} request cancelled:`)]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it.each(['failed', 'cancelled'])('withholds the complete batch with replay disabled when %s', async outcome => {
     const current = context(apiType);
     current.options = { ...current.options, includeEncryptedThinking: false };

@@ -16,6 +16,23 @@ function snapshot(metadata: Record<string, unknown>) {
 }
 
 describe('Agent Host opaque replay carrier', () => {
+  it.each([
+    { ...protocol, responses: [] },
+    { version: 1, identity, apiType: 'messages', displayText: '', claude: [{ type: 'thinking', thinking: 'x', signature: ' ' }] },
+    ...[
+      { summary: [{ type: 'summary_text', text: 42 }] },
+      { content: [{ type: 'input_text', text: 'unexpected' }] },
+      { content: 'invalid' },
+      { summary: Array.from({ length: 513 }, () => ({ type: 'summary_text', text: 'entry' })) },
+      { encrypted_content: 'weavenet-replay:v1:AAAA' },
+    ].map(fields => ({ version: 1, identity, apiType: 'responses', displayText: '', responses: [{ type: 'reasoning', ...fields }] })),
+  ])('rejects mixed or invalid replay data in native and bridge history %#', state => {
+    const direct = { [PROTOCOL_REPLAY_METADATA_KEY]: state };
+    const carrier = hostReplayMetadata(direct);
+    expect(() => snapshot(direct)).toThrow('Invalid protocol replay');
+    expect(() => snapshot({ encrypted_content: carrier.metadata.encrypted_content })).toThrow('Invalid protocol replay');
+  });
+
   it('reuses matching verified metadata while accepting an equivalent legacy envelope', () => {
     const direct = { [PROTOCOL_REPLAY_METADATA_KEY]: protocol };
     const carrier = hostReplayMetadata(direct);
@@ -63,6 +80,16 @@ describe('Agent Host opaque replay carrier', () => {
     const history = snapshot({ encrypted_content: 'upstream-encrypted-payload' });
     expect(history.messages[0].content[1]).toMatchObject({ encryptedContent: 'upstream-encrypted-payload' });
     expect(decodeHostReplayMetadata('upstream-encrypted-payload')).toBeUndefined();
+  });
+
+  it('rejects a reserved envelope or conflicting native data in the old encrypted field', () => {
+    const native = { encrypted_content: 'native' };
+    expect(() => snapshot({ ...native, weavenetResponsesReasoning: { encryptedContent: 'different' } }))
+      .toThrow('Conflicting host protocol replay');
+    expect(() => snapshot({ weavenetResponsesReasoning: { encryptedContent: 'weavenet-replay:v1:AAAA' } }))
+      .toThrow('Conflicting host protocol replay');
+    expect(snapshot({ ...native, weavenetResponsesReasoning: { encryptedContent: 'native' } })
+      .messages[0].content[1]).toMatchObject({ encryptedContent: 'native' });
   });
 
   it('rejects conflicts and validates decoded state rather than trusting an opaque string', () => {

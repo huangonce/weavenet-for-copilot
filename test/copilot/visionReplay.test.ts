@@ -136,4 +136,12 @@ describe('vision replay metadata', () => {
     expect(entries.has(key)).toBe(false);
     expect([...entries.values()].reduce((bytes, text) => bytes + Buffer.byteLength(text, 'utf8'), 0)).toBeLessThanOrEqual(MAX_VISION_REPLAY_BYTES);
   });
+
+  it('compares the actual description even when malformed UTF-16 encodes to the same replacement bytes', () => {
+    const history = snapshotChatRequest([
+      assistant(carrier(state('label \ud800'))), assistant(carrier(state('label \ufffd'))),
+      assistant(carrier(state('label \ud800'))),
+    ]);
+    expect(collectVisionReplayEntries(history, identity).has(key)).toBe(false);
+  });
 });

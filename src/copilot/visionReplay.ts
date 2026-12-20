@@ -1,12 +1,9 @@
-import * as vscode from 'vscode';
-import { createHash } from 'node:crypto';
+import type * as vscode from 'vscode';
 import { hostThinkingPart } from './hostApi';
 import { createThinkingPart } from './helpers';
 import { hostReplayMetadata } from './hostReplayCarrier';
-import { snapshotChatRequest } from './canonicalRequest';
-import type { CanonicalChatRequestSnapshot } from './canonicalRequest';
-import { MAX_VISION_REPLAY_BYTES, MAX_VISION_REPLAY_ENTRIES, MAX_VISION_REPLAY_HISTORY_ENTRIES, VISION_REPLAY_METADATA_KEY } from '../relay/visionReplay';
-import type { VisionReplayEntry } from '../relay/visionReplay';
+import { snapshotVisionReplay, type CanonicalChatRequestSnapshot } from './canonicalRequest';
+import { MAX_VISION_REPLAY_BYTES, MAX_VISION_REPLAY_ENTRIES, MAX_VISION_REPLAY_HISTORY_ENTRIES, VISION_REPLAY_METADATA_KEY, type VisionReplayEntry } from '../relay/visionReplay';
 
 /** Packs internally generated entries; raw host metadata is validated by canonical snapshotting. */
 export function createVisionReplayPart(identity: string, entries: readonly VisionReplayEntry[]): vscode.LanguageModelResponsePart | undefined {
@@ -24,37 +21,34 @@ export function createVisionReplayPart(identity: string, entries: readonly Visio
     retained.unshift(entry);
   }
   if (!retained.length) return undefined;
-  const candidate = createThinkingPart('', undefined, { [VISION_REPLAY_METADATA_KEY]: { version: 1, identity, entries: retained } });
-  if (!candidate) return undefined;
-  const snapshot = snapshotChatRequest([{ role: vscode.LanguageModelChatMessageRole.Assistant, content: [candidate], name: undefined }]);
-  const part = snapshot.messages[0].content[0];
-  if (part.kind !== 'thinking' || !part.visionReplay) return undefined;
-  const carrier = hostReplayMetadata({ [VISION_REPLAY_METADATA_KEY]: part.visionReplay });
+  const replay = snapshotVisionReplay({ version: 1, identity, entries: retained });
+  const carrier = hostReplayMetadata({ [VISION_REPLAY_METADATA_KEY]: replay });
   return createThinkingPart('', carrier.id, carrier.metadata);
 }
 
 /** The newest matching history is bounded; conflicting copies never become evidence. */
 export function collectVisionReplayEntries(snapshot: CanonicalChatRequestSnapshot, identity: string): ReadonlyMap<string, string> {
   const entries = new Map<string, string>();
-  const conflicts = new Set<string>();
-  const fingerprints = new Map<string, string>();
+  // Reference the request's immutable strings only for this scan. A null
+  // marks a conflict even if the earlier entry has left the display window.
+  const seen = new Map<string, string | null>();
   let bytes = 0;
   for (const message of snapshot.messages) {
     if (message.role !== 'assistant') continue;
     for (const part of message.content) {
       if (part.kind !== 'thinking' || part.visionReplay?.identity !== identity) continue;
       for (const entry of part.visionReplay.entries) {
-        if (conflicts.has(entry.key)) continue;
-        const fingerprint = createHash('sha256').update(entry.text).digest('hex');
-        const priorFingerprint = fingerprints.get(entry.key);
-        fingerprints.set(entry.key, fingerprint);
-        const previous = entries.get(entry.key);
-        if (previous !== undefined) {
-          bytes -= Buffer.byteLength(previous, 'utf8');
-          entries.delete(entry.key);
+        const original = seen.get(entry.key);
+        if (original === null) continue;
+        const retained = entries.delete(entry.key);
+        if (original !== undefined && original !== entry.text) {
+          if (retained) bytes -= Buffer.byteLength(original);
+          seen.set(entry.key, null);
+          continue;
         }
-        if (priorFingerprint !== undefined && priorFingerprint !== fingerprint) { conflicts.add(entry.key); continue; }
+        if (original === undefined) seen.set(entry.key, entry.text);
         entries.set(entry.key, entry.text);
+        if (retained) continue; // Same text, only its recency changed.
         bytes += Buffer.byteLength(entry.text, 'utf8');
         while (entries.size > MAX_VISION_REPLAY_HISTORY_ENTRIES || bytes > MAX_VISION_REPLAY_BYTES) {
           const oldest = entries.entries().next().value!;

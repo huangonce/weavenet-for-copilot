@@ -39,7 +39,13 @@ export async function runResponseLifecycle(
 ): Promise<void> {
   const { config, model, progress, token, debug } = context;
   const diagnostics = createRequestDiagnostics(debug, config, protocol, model.id, messageCount, toolCount);
-  const output = new ResponsePartEmitter(progress);
+  // A host callback may cancel synchronously while a buffered batch is draining.
+  const report = (part: vscode.LanguageModelResponsePart): void => {
+    if (token.isCancellationRequested) throw new vscode.CancellationError();
+    progress.report(part);
+    if (token.isCancellationRequested) throw new vscode.CancellationError();
+  };
+  const output = new ResponsePartEmitter({ report });
   let usageReported = false;
   const reportUsage = (): void => {
     if (usageReported || token.isCancellationRequested) return;
@@ -47,7 +53,7 @@ export async function runResponseLifecycle(
     if (!usage) return;
     usageReported = true;
     // Agent Host's BYOK bridge consumes OpenAI-shaped JSON in a `usage` data part.
-    progress.report(new vscode.LanguageModelDataPart(Buffer.from(JSON.stringify(usage), 'utf8'), 'usage'));
+    report(new vscode.LanguageModelDataPart(Buffer.from(JSON.stringify(usage), 'utf8'), 'usage'));
   };
   try {
     await operation(output, diagnostics);
@@ -57,17 +63,18 @@ export async function runResponseLifecycle(
     diagnostics.complete();
     cacheStats.record(context.cacheRouteId, config.profileName, model.name, protocol, diagnostics.getCacheUsage());
   } catch (error) {
+    if (!token.isCancellationRequested) {
+      try {
+        output.flush();
+        reportUsage();
+      } catch {
+        // A progress failure must not replace the original transport error.
+      }
+    }
     if (token.isCancellationRequested) {
       output.discard();
       diagnostics.cancelled();
       throw new vscode.CancellationError();
-    }
-    try {
-      output.flush();
-      reportUsage();
-    } catch {
-      // Preserve the request failure when reporting the remaining text also
-      // fails. A progress failure from the successful path is already primary.
     }
     diagnostics.failed(error);
     if (error instanceof ClaudeRefusalError) {
