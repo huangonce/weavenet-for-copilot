@@ -12,6 +12,7 @@ import type { ApiType, ConnectionProfile } from '../config/config';
 import { getConfig, getProfileConfiguration, isValidProfileName, normalizeConnectionProfiles } from '../config/config';
 import { editStoredProfile, errorMessage, readEditableProfiles, restoreProfiles, runConnectionMutation, saveProfiles } from '../config/connectionMutations';
 import { CONFIG_SECTION, VENDOR } from '../constants';
+import { isRecord } from '../json';
 import { t } from '../l10n';
 import { scheduleOpenRouterRefresh } from '../metadata/openrouterFallback';
 import { normalizeRelayBaseUrl } from '../relay/url';
@@ -22,29 +23,38 @@ export function registerConnectionCommands(
   provider: WeaveNetChatProvider,
 ): vscode.Disposable {
   const dashboard = new CacheDashboard(cacheStats);
-  return vscode.Disposable.from(
-    dashboard,
-    vscode.commands.registerCommand('weavenet-copilot.setRelayKey', () => configureActiveRelay(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.clearRelayKey', () => clearActiveRelayKey(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.addConnection', () => addConnection(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.editConnection', () => editConnection(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.copyConnection', () => copyConnection(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.deleteConnection', () => deleteConnection(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.clearAllConnections', () => clearAllConnections(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.testConnection', () => testConnection(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.compareInputTokens', () => compareInputTokens(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.showCacheStats', showCacheStats),
-    vscode.commands.registerCommand('weavenet-copilot.showCacheDashboard', () => dashboard.show()),
-    vscode.commands.registerCommand('weavenet-copilot.manageConnections', () => manageConnections(provider, dashboard)),
-    vscode.commands.registerCommand('weavenet-copilot.refreshModels', () => provider.refreshModels('invalidate', true)),
-    vscode.commands.registerCommand('weavenet-copilot.refreshModelMetadata', () => refreshModelMetadata()),
-    vscode.commands.registerCommand('weavenet-copilot.pickVisionProxyModel', () => pickVisionProxyModel(provider)),
-    vscode.commands.registerCommand('weavenet-copilot.showDebugLog', () => provider.showDebugLog()),
-    vscode.commands.registerCommand('weavenet-copilot.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', CONFIG_SECTION)),
-  );
+  const handlers: Record<string, () => unknown> = {
+    setRelayKey: () => configureActiveRelay(provider),
+    clearRelayKey: () => clearActiveRelayKey(provider),
+    addConnection: () => addConnection(provider),
+    editConnection: () => editConnection(provider),
+    copyConnection: () => copyConnection(provider),
+    deleteConnection: () => deleteConnection(provider),
+    clearAllConnections: () => clearAllConnections(provider),
+    testConnection: () => testConnection(provider),
+    compareInputTokens: () => compareInputTokens(provider),
+    showCacheStats,
+    showCacheDashboard: () => dashboard.show(),
+    manageConnections: () => manageConnections(provider, handlers),
+    refreshModels: () => provider.refreshModels('invalidate', true),
+    refreshModelMetadata,
+    pickVisionProxyModel: () => pickVisionProxyModel(provider),
+    showDebugLog: () => provider.showDebugLog(),
+    openSettings: () => vscode.commands.executeCommand('workbench.action.openSettings', CONFIG_SECTION),
+  };
+  return vscode.Disposable.from(dashboard, ...Object.entries(handlers).map(([name, handler]) =>
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.${name}`, () => handler())));
 }
 
-async function manageConnections(provider: WeaveNetChatProvider, dashboard: CacheDashboard): Promise<void> {
+/** Menu entries that run a registered command. */
+const MENU_COMMANDS: Readonly<Record<string, string>> = {
+  add: 'addConnection', refresh: 'refreshModels', setKey: 'setRelayKey', clearKey: 'clearRelayKey',
+  edit: 'editConnection', copy: 'copyConnection', test: 'testConnection', tokens: 'compareInputTokens',
+  cacheStats: 'showCacheStats', cacheDashboard: 'showCacheDashboard', delete: 'deleteConnection',
+  clearAll: 'clearAllConnections', metadata: 'refreshModelMetadata', vision: 'pickVisionProxyModel',
+};
+
+async function manageConnections(provider: WeaveNetChatProvider, handlers: Readonly<Record<string, () => unknown>>): Promise<void> {
   const action = await vscode.window.showQuickPick([
     { label: t('$(add) Add Relay Connection'), command: 'add' },
     { label: t('$(refresh) Refresh All Connections'), command: 'refresh' },
@@ -63,27 +73,10 @@ async function manageConnections(provider: WeaveNetChatProvider, dashboard: Cach
     { label: t('$(eye) Pick Vision Proxy Model'), command: 'vision' },
   ], { placeHolder: t('Manage WeaveNet Relay connections') });
   if (!action) return;
-  switch (action.command) {
-    case 'add': await addConnection(provider); break;
-    case 'refresh': await provider.refreshModels('invalidate', true); break;
-    case 'refreshOne': {
-      const profile = await pickProfile(t('Select a connection to refresh'));
-      if (profile) await provider.refreshConnection(profile.id);
-      break;
-    }
-    case 'setKey': await configureActiveRelay(provider); break;
-    case 'clearKey': await clearActiveRelayKey(provider); break;
-    case 'edit': await editConnection(provider); break;
-    case 'copy': await copyConnection(provider); break;
-    case 'test': await testConnection(provider); break;
-    case 'tokens': await compareInputTokens(provider); break;
-    case 'cacheStats': await showCacheStats(); break;
-    case 'cacheDashboard': dashboard.show(); break;
-    case 'delete': await deleteConnection(provider); break;
-    case 'clearAll': await clearAllConnections(provider); break;
-    case 'metadata': await refreshModelMetadata(); break;
-    case 'vision': await pickVisionProxyModel(provider); break;
-  }
+  if (action.command === 'refreshOne') {
+    const profile = await pickProfile(t('Select a connection to refresh'));
+    if (profile) await provider.refreshConnection(profile.id);
+  } else await handlers[MENU_COMMANDS[action.command]]();
 }
 
 async function showCacheStats(): Promise<void> {
@@ -514,7 +507,7 @@ async function promptConnectionDraft(oldProfile: ConnectionProfile): Promise<Con
     t('Model filters JSON: {"includeModels":[],"excludeModels":[]}'),
     { includeModels: oldProfile.includeModels, excludeModels: oldProfile.excludeModels },
     (value) => {
-      if (!isJsonRecord(value)
+      if (!isRecord(value)
         || !isOptionalStringArray(value.includeModels)
         || !isOptionalStringArray(value.excludeModels)) throw new Error(t('Invalid model filters.'));
       const normalized = normalizeConnectionProfiles([{ id: oldProfile.id, name: name.trim(), baseUrl: baseUrlValue, ...value }])[0];
@@ -571,10 +564,6 @@ function validateEditedProfileName(value: string, previousName: string): string 
 
 function profilesEqual(left: ConnectionProfile, right: ConnectionProfile): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function isJsonRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isOptionalStringArray(value: unknown): boolean {

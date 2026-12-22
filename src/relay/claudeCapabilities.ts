@@ -1,4 +1,5 @@
 import type { ClaudeEffort, ClaudeRequestCapabilities } from './types';
+import { isRecord } from '../json';
 
 const CLAUDE_EFFORTS: readonly ClaudeEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 export function isClaudeEffort(value: unknown): value is ClaudeEffort {
@@ -6,8 +7,8 @@ export function isClaudeEffort(value: unknown): value is ClaudeEffort {
 }
 
 export function normalizeClaudeRequestCapabilities(value: unknown): ClaudeRequestCapabilities | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const record = value;
   const thinkingMode = record.thinkingMode === 'manual' || record.thinkingMode === 'adaptive' ? record.thinkingMode : undefined;
   const reasoningEfforts = Array.isArray(record.reasoningEfforts) ? [...new Set(record.reasoningEfforts.filter(isClaudeEffort))] : undefined;
   const defaultReasoningEffort = isClaudeEffort(record.defaultReasoningEffort)

@@ -84,37 +84,42 @@ export interface ProfileConfiguration {
 
 export function getConfig(profile?: ConnectionProfile): ExtensionConfig {
   const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+  // VS Code does not enforce the declared types of hand-edited settings.
+  const text = (key: string) => { const value = config.get<unknown>(key); return typeof value === 'string' ? value.trim() : ''; };
+  const flag = (key: string, fallback: boolean) => { const value = config.get<unknown>(key); return typeof value === 'boolean' ? value : fallback; };
+  const number = (key: string, minimum: number, maximum: number) => optionalNumber(config.get<unknown>(key), minimum, maximum);
+  const patterns = (key: string) => compileRegexList(stringArray(config.get<unknown>(key)) ?? []);
 
   return {
     profileId: profile?.id,
     profileName: profile?.name,
     baseUrl: profile?.baseUrl ?? '',
-    anthropicVersion: (config.get<string>('anthropicVersion') ?? '2023-06-01').trim() || '2023-06-01',
+    anthropicVersion: text('anthropicVersion') || '2023-06-01',
     apiType: profile?.apiType ?? 'chat-completions',
-    modelMetadataEnabled: config.get<boolean>('modelMetadataEnabled') ?? true,
-    openaiPromptCaching: config.get<boolean>('openaiPromptCaching') ?? true,
-    openaiPromptCacheKey: (config.get<string>('openaiPromptCacheKey') ?? '').trim(),
-    claudePromptCaching: config.get<'automatic' | 'disabled'>('claudePromptCaching') ?? 'automatic',
-    claudePromptCachingTTL: config.get<'5m' | '1h'>('claudePromptCachingTTL') ?? '5m',
-    temperature: optionalNumber(config.get<number | null>('temperature'), 0, 2),
-    topP: optionalNumber(config.get<number | null>('topP'), 0, 1),
-    requestTimeoutMs: clamp(config.get<number>('requestTimeoutSeconds') ?? 120, 5, 300) * 1000,
-    streamIdleTimeoutMs: clamp(config.get<number>('streamIdleTimeoutSeconds') ?? 90, 10, 600) * 1000,
-    debug: config.get<boolean>('debug') ?? false,
-    modelNamePrefix: config.get<string>('modelNamePrefix')?.trim() || '[WN]',
+    modelMetadataEnabled: flag('modelMetadataEnabled', true),
+    openaiPromptCaching: flag('openaiPromptCaching', true),
+    openaiPromptCacheKey: text('openaiPromptCacheKey'),
+    claudePromptCaching: text('claudePromptCaching') === 'disabled' ? 'disabled' : 'automatic',
+    claudePromptCachingTTL: text('claudePromptCachingTTL') === '1h' ? '1h' : '5m',
+    temperature: number('temperature', 0, 2),
+    topP: number('topP', 0, 1),
+    requestTimeoutMs: (number('requestTimeoutSeconds', 5, 300) ?? 120) * 1000,
+    streamIdleTimeoutMs: (number('streamIdleTimeoutSeconds', 10, 600) ?? 90) * 1000,
+    debug: flag('debug', false),
+    modelNamePrefix: text('modelNamePrefix') || '[WN]',
     includeModels: compileRegexList(profile?.includeModels ?? []),
     excludeModels: compileRegexList(profile?.excludeModels ?? []),
-    maxInputTokens: tokenLimit(config.get<number | null>('maxInputTokens')) ?? null,
-    maxOutputTokens: tokenLimit(config.get<number>('maxOutputTokens')) ?? 16384,
-    sendMaxTokens: config.get<boolean>('sendMaxTokens') ?? false,
-    supportsToolCalling: config.get<boolean>('supportsToolCalling') ?? true,
-    supportsImageInput: config.get<boolean>('supportsImageInput') ?? false,
-    imageInputModels: compileRegexList(config.get<string[]>('imageInputModels') ?? []),
-    disabledImageInputModels: compileRegexList(config.get<string[]>('disabledImageInputModels') ?? []),
-    visionProxyEnabled: config.get<boolean>('visionProxyEnabled') ?? false,
-    visionProxyModel: (config.get<string>('visionProxyModel') ?? '').trim(),
-    visionProxyPrompt: (config.get<string>('visionProxyPrompt') ?? '').trim() || DEFAULT_VISION_PROXY_PROMPT,
-    metadataRefreshHours: Math.max(1, config.get<number>('metadataRefreshHours') ?? 6),
+    maxInputTokens: tokenLimit(config.get<unknown>('maxInputTokens')) ?? null,
+    maxOutputTokens: tokenLimit(config.get<unknown>('maxOutputTokens')) ?? 16384,
+    sendMaxTokens: flag('sendMaxTokens', false),
+    supportsToolCalling: flag('supportsToolCalling', true),
+    supportsImageInput: flag('supportsImageInput', false),
+    imageInputModels: patterns('imageInputModels'),
+    disabledImageInputModels: patterns('disabledImageInputModels'),
+    visionProxyEnabled: flag('visionProxyEnabled', false),
+    visionProxyModel: text('visionProxyModel'),
+    visionProxyPrompt: text('visionProxyPrompt') || DEFAULT_VISION_PROXY_PROMPT,
+    metadataRefreshHours: number('metadataRefreshHours', 1, Number.MAX_SAFE_INTEGER) ?? 6,
     requestHeaders: profile?.requestHeaders ?? {},
     models: profile?.models ?? [],
   };
@@ -165,14 +170,10 @@ function normalizeHeaders(headers: Record<string, unknown>): Record<string, stri
   return result;
 }
 
-function optionalNumber(value: number | null | undefined, minimum: number, maximum: number): number | undefined {
+function optionalNumber(value: unknown, minimum: number, maximum: number): number | undefined {
   return typeof value === 'number' && Number.isFinite(value)
-    ? clamp(value, minimum, maximum)
+    ? Math.min(maximum, Math.max(minimum, value))
     : undefined;
-}
-
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.min(maximum, Math.max(minimum, value));
 }
 
 function normalizeModels(values: unknown[]): ConfiguredModel[] {

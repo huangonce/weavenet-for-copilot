@@ -203,10 +203,10 @@ export class ConnectionRuntimeManager {
    * serve; only those need the network round trip.
    */
   async restoreLocalCatalogs(): Promise<readonly string[]> {
-    const pending: string[] = [];
     let changed = false;
-    for (const runtime of this.syncProfiles()) {
-      if (runtime.resolved) continue;
+    // Each secret read crosses to the main process, so do not queue connections behind each other.
+    const pending = await Promise.all(this.syncProfiles().map(async (runtime): Promise<string | undefined> => {
+      if (runtime.resolved) return undefined;
       const profile = runtime.profile;
       const generation = runtime.generation;
       const revision = runtime.revision;
@@ -218,18 +218,18 @@ export class ConnectionRuntimeManager {
       } catch (error) {
         // The awaited refresh path reports an unreadable credential properly.
         this.options.debug(getConfig(profile), `[models] connection=${profile.name}, API key read failed: ${formatLogError(error)}`);
-        continue;
+        return undefined;
       }
-      if (runtime.resolved || !this.isCurrentRuntime(runtime, generation, revision)) continue;
-      if (!apiKey || !artifactPepper) continue;
+      if (runtime.resolved || !this.isCurrentRuntime(runtime, generation, revision)) return undefined;
+      if (!apiKey || !artifactPepper) return undefined;
       const config = getConfig(profile);
       const artifactRevision = catalogArtifactRevision(config, apiKey, artifactPepper);
       runtime.credentialRevision = credentialRevision(apiKey, artifactPepper);
       changed = this.restoreSnapshot(runtime, config, artifactRevision) || changed;
-      if (!runtime.directory.length) pending.push(profile.id);
-    }
+      return runtime.directory.length ? undefined : profile.id;
+    }));
     if (changed) this.rebuildAggregates();
-    return pending;
+    return pending.filter(id => id !== undefined);
   }
 
   /**

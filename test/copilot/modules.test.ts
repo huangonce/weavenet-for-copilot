@@ -306,6 +306,31 @@ describe('connectionRuntimeManager helpers', () => {
     expect(onCatalogChanged).not.toHaveBeenCalled();
   });
 
+  it('reads the keys of several connections together and isolates one failure', async () => {
+    const ids = [WORK_ID, '77777777-7777-4777-8777-777777777777', '88888888-8888-4888-8888-888888888888'];
+    vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({
+      get: () => undefined,
+      inspect: (key: string) => key === 'profiles'
+        ? { globalValue: ids.map((id, index) => ({ ...WORK_PROFILE, id, name: `relay-${index}` })) } : undefined,
+    } as never);
+    const release = Promise.withResolvers<void>();
+    const getApiKey = vi.fn(async (profile: { id: string }) => {
+      await release.promise;
+      if (profile.id === ids[1]) throw new Error('locked');
+      return 'key';
+    });
+    const manager = new ConnectionRuntimeManager({
+      auth: { getApiKey, getCatalogArtifactPepper: async () => 'p'.repeat(43) } as never,
+      diagnosticsStore: { get: vi.fn() } as never,
+      catalog: { restore: () => undefined, assemble: () => [] } as never,
+      debug: vi.fn(), rebuildBindings: vi.fn(), onStatusChanged: vi.fn(), onCatalogChanged: vi.fn(),
+    });
+    const restored = manager.restoreLocalCatalogs();
+    expect(getApiKey).toHaveBeenCalledTimes(3);
+    release.resolve();
+    await expect(restored).resolves.toEqual([ids[0], ids[2]]);
+  });
+
   it('reports a connection without a persisted catalog instead of faking an empty one', async () => {
     vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({
       get: <T>(_key: string) => undefined as T,

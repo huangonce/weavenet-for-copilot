@@ -268,35 +268,24 @@ export function formatLogError(error: unknown): string {
     return `InvalidToolArgumentsError(reason=${error.reason}, length=${error.argumentLength})`;
   }
   if (error instanceof RelayResponseParseError) {
-    const details = [`status=${error.status}`, `responseKind=${error.responseKind}`,
-      error.endpointPath ? `endpoint=${error.endpointPath}` : undefined,
-      error.requestId ? `requestId=${safeDiagnosticValue(error.requestId)}` : undefined,
-    ].filter(Boolean).join(', ');
-    return `RelayResponseParseError(${details})`;
+    return `RelayResponseParseError(${errorFields({ status: error.status, responseKind: error.responseKind,
+      endpoint: error.endpointPath, requestId: error.requestId })})`;
   }
-  if (error instanceof RelayRequestError) {
-    const details = [
-      `status=${error.status}`,
-      `responseKind=${error.responseKind}`,
-      error.upstreamType ? `upstreamType=${error.upstreamType}` : undefined,
-      error.upstreamCode ? `upstreamCode=${error.upstreamCode}` : undefined,
-      error.requestId ? `requestId=${error.requestId}` : undefined,
-    ].filter(Boolean).join(', ');
-    return `RelayRequestError(${details})`;
-  }
-  if (error instanceof RelayStreamError) {
-    const details = [
-      `protocol=${error.protocol}`,
-      error.reason ? `reason=${error.reason}` : undefined,
-      error.upstreamType ? `upstreamType=${error.upstreamType}` : undefined,
-      error.upstreamCode ? `upstreamCode=${error.upstreamCode}` : undefined,
-      error.requestId ? `requestId=${error.requestId}` : undefined,
-    ].filter(Boolean).join(', ');
-    return `RelayStreamError(${details})`;
+  if (error instanceof RelayRequestError || error instanceof RelayStreamError) {
+    const origin = error instanceof RelayRequestError
+      ? { status: error.status, responseKind: error.responseKind } : { protocol: error.protocol, reason: error.reason };
+    return `${error instanceof RelayRequestError ? 'RelayRequestError' : 'RelayStreamError'}(${errorFields({ ...origin,
+      upstreamType: error.upstreamType, upstreamCode: error.upstreamCode, requestId: error.requestId })})`;
   }
   if (error instanceof RelayTimeoutError) return `RelayTimeoutError(phase=${error.phase}, timeoutMs=${error.timeoutMs})`;
   if (error instanceof TypeError) return `NetworkError(${formatSafeErrorDetails(error)})`;
   return error instanceof Error ? safeDiagnosticValue(error.name) : 'UnknownError';
+}
+
+/** Relay-supplied codes and IDs must not be able to break out of their log line. */
+function errorFields(fields: Record<string, string | number | undefined>): string {
+  return Object.entries(fields).filter(([, value]) => value !== undefined && value !== '')
+    .map(([name, value]) => `${name}=${name === 'endpoint' ? value : safeDiagnosticValue(String(value))}`).join(', ');
 }
 
 function formatSafeErrorDetails(error: Error): string {

@@ -28,7 +28,7 @@ export function toChatInformation(
   const budget = modelTokenBudget(model, config);
   return {
     id: model.pickerId || model.id,
-    name: `${config.modelNamePrefix} ${model.name || model.upstreamId}`,
+    name: `${config.modelNamePrefix} ${displayText(model.name) || displayText(model.upstreamId)}`,
     family: model.apiType === 'messages' ? 'claude' : 'weavenet',
     version: model.upstreamId,
     detail: hasApiKey ? detailFor(model, protocolLabel, source) : t('API key required'),
@@ -43,6 +43,12 @@ export function toChatInformation(
     ...toModelCostInfo(model, budget.maxInputTokens),
     ...toConfigurationSchema(model, budget),
   };
+}
+
+/** Catalog text is untrusted: no control or bidirectional override characters, and a bounded length. */
+function displayText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]+/gu, ' ').trim().slice(0, 200).toWellFormed();
 }
 
 const DEFAULT_INPUT_TOKENS = 128_000;
@@ -66,7 +72,19 @@ export function modelTokenBudget(model: RoutedModel, config: ExtensionConfig): {
 
 const LEGACY_REASONING_EFFORTS: readonly ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-const formatContextTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
+const contextFormat = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
+const contextLabels = new Map<number, string>();
+
+/** A catalog shares a handful of window sizes, while Intl formatting dominates building its picker entries. */
+function contextLabel(tokens: number): string {
+  let label = contextLabels.get(tokens);
+  if (label === undefined) {
+    label = contextFormat.format(tokens);
+    if (contextLabels.size >= 256) contextLabels.clear();
+    contextLabels.set(tokens, label);
+  }
+  return label;
+}
 
 function toConfigurationSchema(model: RoutedModel, budget: ReturnType<typeof modelTokenBudget>): { configurationSchema?: object } {
   const properties: Record<string, object> = {};
@@ -82,7 +100,7 @@ function toConfigurationSchema(model: RoutedModel, budget: ReturnType<typeof mod
       title: t('Context size'),
       group: 'tokens',
       enum: inputLimits,
-      enumItemLabels: inputLimits.map(input => formatContextTokens.format(input + budget.maxOutputTokens)),
+      enumItemLabels: inputLimits.map(input => contextLabel(input + budget.maxOutputTokens)),
       enumDescriptions: inputLimits.map(input => {
         const description = t('{0} input tokens, {1} reserved for output', input, budget.maxOutputTokens);
         // VS Code's price panel uses standard rates for every choice except the last.
@@ -129,7 +147,8 @@ function reasoningEffortText(value: ReasoningEffort): { label: string; descripti
 }
 
 function detailFor(model: RoutedModel, protocolLabel: string, source?: { readonly name: string; readonly host?: string }): string {
-  const owner = model.owned_by ? t('owned by {0}', model.owned_by) : t('from your relay');
+  const ownedBy = displayText(model.owned_by);
+  const owner = ownedBy ? t('owned by {0}', ownedBy) : t('from your relay');
   const parts = [protocolLabel, owner];
   if (source) parts.push(`${source.name}${source.host ? ` (${source.host})` : ''}`);
   if (model.referencePricing) parts.push(t('public reference pricing'));
@@ -137,7 +156,7 @@ function detailFor(model: RoutedModel, protocolLabel: string, source?: { readonl
 }
 
 function buildTooltip(model: RoutedModel, protocolLabel: string): string {
-  const modelRoute = t('{0} via {1}', model.id, protocolLabel);
+  const modelRoute = t('{0} via {1}', displayText(model.id), protocolLabel);
   if (!model.referencePricing) return modelRoute;
   return `${modelRoute}\n${t('Prices are public estimates from OpenRouter. Your relay may charge different rates.')}`;
 }

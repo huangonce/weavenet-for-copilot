@@ -1,4 +1,5 @@
 import type { OpenAIRequestCapabilities, ReasoningEffort } from './types';
+import { isRecord } from '../json';
 
 const REASONING_EFFORTS: readonly ReasoningEffort[] = [
   'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
@@ -7,8 +8,8 @@ const TOKEN_LIMIT_FIELDS = new Set(['max_tokens', 'max_completion_tokens', 'omit
 
 /** Normalizes only documented request capabilities; unknown values are ignored. */
 export function normalizeOpenAIRequestCapabilities(value: unknown): OpenAIRequestCapabilities | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const record = value;
   const tokenLimitField = typeof record.tokenLimitField === 'string' && TOKEN_LIMIT_FIELDS.has(record.tokenLimitField)
     ? record.tokenLimitField as OpenAIRequestCapabilities['tokenLimitField']
     : undefined;
