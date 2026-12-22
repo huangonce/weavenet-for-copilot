@@ -1,5 +1,6 @@
 import type * as vscode from 'vscode';
 import { isApiType } from '../config/config';
+import { isRecord } from '../json';
 import type { RoutedModel } from '../relay/types';
 import { MODEL_SNAPSHOT_KEY_PREFIX, MODEL_SNAPSHOT_SCHEMA_VERSION } from '../constants';
 import { legacySnapshotKeys, readLegacyCatalogSnapshot } from '../migration/catalogUpgrade';
@@ -74,7 +75,7 @@ export function snapshotKey(profileId: string, revision: string): string {
 }
 
 export function parseModelSnapshot(value: unknown, expectedProfileId?: string, expectedRevision?: string, now = Date.now()): ModelSnapshotRecord | undefined {
-  if (!record(value) || value.schemaVersion !== MODEL_SNAPSHOT_SCHEMA_VERSION || typeof value.profileId !== 'string' || !value.profileId
+  if (!isRecord(value) || value.schemaVersion !== MODEL_SNAPSHOT_SCHEMA_VERSION || typeof value.profileId !== 'string' || !value.profileId
     || value.profileId.length > 128 || (expectedProfileId !== undefined && value.profileId !== expectedProfileId)
     || !isRevision(value.catalogRevision) || (expectedRevision !== undefined && value.catalogRevision !== expectedRevision)
     || typeof value.savedAt !== 'number' || !Number.isFinite(value.savedAt) || value.savedAt <= 0 || value.savedAt > now + 86_400_000
@@ -85,10 +86,9 @@ export function parseModelSnapshot(value: unknown, expectedProfileId?: string, e
 }
 
 function parseModel(value: unknown): RoutedModel | undefined {
-  if (!record(value) || typeof value.id !== 'string' || !value.id || typeof value.upstreamId !== 'string' || !value.upstreamId
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.upstreamId !== 'string' || !value.upstreamId
     || typeof value.pickerId !== 'string' || !value.pickerId || !isApiType(value.apiType)
     || value.protocol !== undefined || value.route !== undefined || value.openaiApi !== undefined) return undefined;
   return { ...value, catalogSource: 'discovery' } as unknown as RoutedModel;
 }
 function isRevision(value: unknown): value is string { return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value); }
-function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }

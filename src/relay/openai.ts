@@ -1,19 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { CancellationToken } from 'vscode';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
-import { fetchWithResponseTimeout, MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES, readRelayErrorResponse, readResponseText, readSseStream, responseDiagnosticsMetadata } from './http';
+import { MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES, readRelayErrorResponse, readResponseText, readSseStream } from './http';
 import type { RelayErrorResponse } from './http';
 import type { ChatRequest, OpenAIFullResponse, StreamCallbacks, StreamChunk, ToolCall } from './types';
-import { relayEndpointUrl } from './url';
+import { postRelayRequest, type RelayPostOptions } from './post';
+import { relayText } from './textFields';
 import { parseRelayToolArguments, stringifyRelayToolInput } from './toolArguments';
-
-export interface OpenAIRequestOptions {
-  readonly baseUrl: string;
-  readonly headers: Record<string, string>;
-  readonly requestTimeoutMs: number;
-  readonly streamIdleTimeoutMs: number;
-  readonly sendClientRequestId?: boolean;
-}
 
 interface PendingToolState {
   argumentEnd: number;
@@ -37,7 +30,7 @@ const MAX_PENDING_TOOL_BYTES = 4 * 1024 * 1024;
 const MAX_PENDING_TOOL_CALLS = 512;
 
 export async function streamOpenAIChatCompletion(
-  options: OpenAIRequestOptions,
+  options: RelayPostOptions,
   request: ChatRequest,
   callbacks: StreamCallbacks,
   token?: CancellationToken,
@@ -47,13 +40,7 @@ export async function streamOpenAIChatCompletion(
   let attempt = 0;
   while (true) {
     attempt++;
-    const response = await fetchOpenAI(options, currentRequest, clientRequestId, attempt, callbacks, token);
-    callbacks.onResponse?.(
-      'OpenAI',
-      response.status,
-      response.headers.get('content-type') ?? 'unknown',
-      { ...responseDiagnosticsMetadata(response), clientRequestId },
-    );
+    const response = await postRelayRequest(options, 'OpenAI', currentRequest, token, { callbacks, clientRequestId, attempt });
     if (!response.ok) {
       const failure = await readRelayErrorResponse(response, options.streamIdleTimeoutMs, token);
       if (currentRequest.stream && isStreamingUnsupported(failure)) {
@@ -84,39 +71,6 @@ export async function streamOpenAIChatCompletion(
       outcome.responseParts === 0 ? 'missing-terminal-empty-response' : 'missing-terminal-event',
     );
   }
-}
-
-async function fetchOpenAI(
-  options: OpenAIRequestOptions,
-  request: ChatRequest,
-  clientRequestId: string,
-  attempt: number,
-  callbacks: StreamCallbacks,
-  token?: CancellationToken,
-): Promise<Response> {
-  const body = JSON.stringify(request);
-  callbacks.onRequest?.('OpenAI', {
-    clientRequestId,
-    bodyBytes: Buffer.byteLength(body),
-    clientRequestIdSent: options.sendClientRequestId === true,
-    attempt,
-    stream: request.stream,
-  });
-  // Never retry network-level POST failures. The upstream may already have
-  // accepted the request, which could duplicate billing or tool execution.
-  return fetchWithResponseTimeout(relayEndpointUrl(options.baseUrl, 'chat/completions'), {
-    method: 'POST',
-    headers: {
-      ...options.headers,
-      'Content-Type': 'application/json',
-      Accept: request.stream ? 'text/event-stream' : 'application/json',
-      ...(options.sendClientRequestId ? { 'X-Client-Request-Id': clientRequestId } : {}),
-    },
-    body,
-  }, options.requestTimeoutMs, token, (diagnostics) => callbacks.onRequestSettled?.('OpenAI', {
-    clientRequestId,
-    ...diagnostics,
-  }));
 }
 
 export async function processOpenAIStream(
@@ -214,17 +168,20 @@ function processOpenAISseData(
     }
   }
   const delta = choice?.delta;
-  const reasoning = delta?.reasoning_content ?? delta?.reasoning;
+  // Validate every text field before publishing any of them.
+  const reasoning = relayText('OpenAI', delta?.reasoning_content ?? delta?.reasoning);
+  const content = messageText(delta?.content);
+  const refusal = relayText('OpenAI', delta?.refusal);
   if (reasoning) {
     callbacks.onReasoning(reasoning);
     state.responseParts++;
   }
-  if (delta?.content) {
-    callbacks.onContent(delta.content);
+  if (content) {
+    callbacks.onContent(content);
     state.responseParts++;
   }
-  if (delta?.refusal) {
-    callbacks.onRefusal?.(delta.refusal);
+  if (refusal) {
+    callbacks.onRefusal?.(refusal);
     state.responseParts++;
   }
   if (delta?.tool_calls) mergeToolCallDeltas(delta.tool_calls, pendingToolCalls, state);
@@ -257,11 +214,12 @@ export async function processOpenAIFullResponse(
   const choice = payload.choices?.[0];
   const message = choice?.message;
   let parts = 0;
-  const text = extractText(message?.content);
-  const reasoning = message?.reasoning_content ?? message?.reasoning;
+  const text = messageText(message?.content);
+  const reasoning = relayText('OpenAI', message?.reasoning_content ?? message?.reasoning);
+  const refusal = relayText('OpenAI', message?.refusal);
   if (reasoning) { callbacks.onReasoning(reasoning); parts++; }
   if (text) { callbacks.onContent(text); parts++; }
-  if (message?.refusal) { callbacks.onRefusal?.(message.refusal); parts++; }
+  if (refusal) { callbacks.onRefusal?.(refusal); parts++; }
   const completedToolCalls = message?.tool_calls ?? [];
   if (!Array.isArray(completedToolCalls)) throw createRelayStreamError('OpenAI', 'received invalid tool calls');
   validateToolCalls(completedToolCalls);
@@ -422,11 +380,10 @@ function parseOpenAIStreamJson(value: string): StreamChunk {
   catch { throw createRelayStreamError('OpenAI', 'received malformed JSON from the relay'); }
 }
 
-function extractText(value: string | Array<{ text?: string }> | null | undefined): string | undefined {
-  if (typeof value === 'string') return value || undefined;
-  if (!Array.isArray(value)) return undefined;
-  const text = value.map((part) => part.text ?? '').join('');
-  return text || undefined;
+/** Content is a string or, on some relays, a list of text parts. */
+function messageText(value: unknown): string {
+  if (!Array.isArray(value)) return relayText('OpenAI', value);
+  return value.map((part: { text?: unknown } | null) => relayText('OpenAI', part?.text)).join('');
 }
 
 const STREAM_REJECTIONS = new Set(['streaming_not_supported', 'stream_not_supported', 'unsupported_streaming']);

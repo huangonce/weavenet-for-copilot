@@ -1,3 +1,4 @@
+import { isRecord } from '../json';
 import type * as vscode from 'vscode';
 import type { RoutedModel } from '../relay/types';
 
@@ -22,9 +23,9 @@ export function legacySnapshotKeys(state: vscode.Memento, profileId?: string): r
 export function readLegacyCatalogSnapshot(state: vscode.Memento, profileId: string, revision: string, now = Date.now()): LegacyCatalogSnapshot | undefined {
   if (!/^[a-f0-9]{64}$/.test(revision)) return undefined;
   const value = state.get<unknown>(`${V2_PREFIX}${profileId}.${revision}`);
-  if (!record(value) || value.schemaVersion !== 2 || value.profileId !== profileId || value.catalogRevision !== revision
+  if (!isRecord(value) || value.schemaVersion !== 2 || value.profileId !== profileId || value.catalogRevision !== revision
     || typeof value.savedAt !== 'number' || !Number.isFinite(value.savedAt) || value.savedAt <= 0 || value.savedAt > now + 86_400_000
-    || !Array.isArray(value.models) || value.models.length > MAX_MODELS || !record(value.snapshots)) return undefined;
+    || !Array.isArray(value.models) || value.models.length > MAX_MODELS || !isRecord(value.snapshots)) return undefined;
   const models = value.models.map(upgradePersistedModel);
   if (models.some(model => !model)) return undefined;
   const directory: RoutedModel[] = [];
@@ -43,17 +44,13 @@ export function readLegacyCatalogSnapshot(state: vscode.Memento, profileId: stri
 }
 
 function upgradePersistedModel(value: unknown): RoutedModel | undefined {
-  if (!record(value) || typeof value.id !== 'string' || !value.id || typeof value.upstreamId !== 'string' || !value.upstreamId
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.upstreamId !== 'string' || !value.upstreamId
     || typeof value.pickerId !== 'string' || !value.pickerId) return undefined;
   const apiType = value.apiType === 'messages' || value.apiType === 'responses' || value.apiType === 'chat-completions' ? value.apiType
     : value.protocol === 'claude' ? 'messages' : value.protocol === 'openai' ? value.openaiApi === 'responses' ? 'responses' : 'chat-completions' : undefined;
   if (!apiType) return undefined;
   const model = { ...value };
   for (const key of ['protocol', 'route', 'openaiApi', 'contextWindows']) delete model[key];
-  if (record(model.metadataSources)) { model.metadataSources = { ...model.metadataSources }; delete (model.metadataSources as Record<string, unknown>).contextWindows; }
+  if (isRecord(model.metadataSources)) { model.metadataSources = { ...model.metadataSources }; delete (model.metadataSources as Record<string, unknown>).contextWindows; }
   return { ...model, apiType, catalogSource: value.catalogSource === 'configured' ? 'configured' : 'discovery' } as unknown as RoutedModel;
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }

@@ -374,10 +374,7 @@ export class ConnectionRuntimeManager {
       if (apiKey) artifactPepper = await this.options.auth.getCatalogArtifactPepper();
     } catch (error) {
       if (!this.isCurrentRuntime(runtime, generation, revision)) return;
-      runtime.resolved = true;
-      runtime.phase = runtime.models.length ? 'degraded' : 'error';
-      runtime.message = `Could not read the API key: ${connectionErrorMessage(error)}`;
-      runtime.refreshedAt = Date.now();
+      settleFailure(runtime, `Could not read the API key: ${connectionErrorMessage(error)}`);
       this.options.debug(getConfig(profile), `[models] connection=${profile.name}, API key read failed: ${formatLogError(error)}`);
       this.rebuildAggregates();
       return;
@@ -398,10 +395,7 @@ export class ConnectionRuntimeManager {
       return;
     }
     if (!artifactPepper) {
-      runtime.resolved = true;
-      runtime.phase = runtime.models.length ? 'degraded' : 'error';
-      runtime.message = 'Could not prepare secure model catalog storage.';
-      runtime.refreshedAt = Date.now();
+      settleFailure(runtime, 'Could not prepare secure model catalog storage.');
       this.rebuildAggregates();
       return;
     }
@@ -439,10 +433,7 @@ export class ConnectionRuntimeManager {
         this.rebuildAggregates();
         return;
       }
-      runtime.resolved = true;
-      runtime.phase = runtime.models.length ? 'degraded' : 'error';
-      runtime.message = connectionErrorMessage(error);
-      runtime.refreshedAt = Date.now();
+      settleFailure(runtime, connectionErrorMessage(error));
       this.options.debug(config, `[models] connection=${profile.name}, refresh failed: ${formatLogError(error)}`);
     }
     this.rebuildAggregates();
@@ -492,6 +483,14 @@ export class ConnectionRuntimeManager {
     else phase = 'ready';
     this.options.onStatusChanged({ phase, connectionCount: connections.length, modelCount, warningCount, refreshingCount, connections });
   }
+}
+
+/** A failed refresh keeps serving any models which were already validated. */
+function settleFailure(runtime: ConnectionRuntime, message: string): void {
+  runtime.resolved = true;
+  runtime.phase = runtime.models.length ? 'degraded' : 'error';
+  runtime.message = message;
+  runtime.refreshedAt = Date.now();
 }
 
 export function isCancellationError(error: unknown): boolean {

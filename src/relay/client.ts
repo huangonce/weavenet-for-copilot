@@ -10,7 +10,7 @@ import type {
 } from './types';
 import { streamClaudeMessages } from './claude';
 import { filteredRelayHeaders } from './headers';
-import { fetchJsonWithRetryMetadata, fetchWithResponseTimeout, MAX_ERROR_RESPONSE_BYTES, readResponseText, throwIfNotOk } from './http';
+import { fetchJsonWithRetry, fetchWithResponseTimeout, MAX_ERROR_RESPONSE_BYTES, readResponseText, throwIfNotOk } from './http';
 import { streamOpenAIChatCompletion } from './openai';
 import { streamOpenAIResponses } from './openaiResponses';
 import {
@@ -147,7 +147,7 @@ export class RelayClient {
   private async readCatalog(token?: CancellationToken) {
     const endpoint = this.endpoint('models');
     const headers = this.headersFor();
-    const first = await fetchJsonWithRetryMetadata<ModelsResponse>(endpoint, { headers }, this.options.requestTimeoutMs, token);
+    const first = await fetchJsonWithRetry<ModelsResponse>(endpoint, { headers }, this.options.requestTimeoutMs, token);
     validateModelCatalog(first.value);
     const data = first.value.data;
     if (first.value.has_more !== true) return { ...first, value: { data } };
@@ -168,7 +168,7 @@ export class RelayClient {
       const url = new URL(endpoint);
       url.searchParams.set('after_id', cursor);
       url.searchParams.set('limit', '1000');
-      const response = await fetchJsonWithRetryMetadata<ModelsResponse>(url.toString(), { headers }, this.options.requestTimeoutMs, token);
+      const response = await fetchJsonWithRetry<ModelsResponse>(url.toString(), { headers }, this.options.requestTimeoutMs, token);
       validateModelCatalog(response.value);
       page = response.value;
       bytes += Buffer.byteLength(JSON.stringify(page.data), 'utf8');

@@ -3,7 +3,7 @@ import type * as vscode from 'vscode';
 import { RelayResponseParseError } from '../../src/relay/errors';
 import { describeConnectionTestError } from '../../src/copilot/connection';
 import { formatLogError } from '../../src/copilot/requestDiagnostics';
-import { fetchJsonWithRetry, fetchJsonWithRetryMetadata, fetchWithResponseTimeout, readRelayErrorResponse, readResponseText, readSseStream, readWithIdleTimeout, throwIfNotOk } from '../../src/relay/http';
+import { fetchJsonWithRetry, fetchWithResponseTimeout, readRelayErrorResponse, readResponseText, readSseStream, createIdleReader, throwIfNotOk } from '../../src/relay/http';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -227,6 +227,26 @@ describe('shared SSE reader', () => {
     expect(response.body?.locked).toBe(false);
   });
 
+  it('shares one cancellation listener across chunks and renews the idle deadline per chunk', async () => {
+    const dispose = vi.fn();
+    const onCancellationRequested = vi.fn(() => ({ dispose }));
+    const token = { isCancellationRequested: false, onCancellationRequested } as unknown as vscode.CancellationToken;
+    let sent = 0;
+    const response = new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise(resolve => { setTimeout(resolve, 30); });
+        if (sent++ < 6) controller.enqueue(new TextEncoder().encode('data: ok\n\n'));
+        else controller.close();
+      },
+    }, { highWaterMark: 0 }));
+    const onEventData = vi.fn(() => false);
+    // The whole stream outlasts the idle limit, while each gap stays below it.
+    await readSseStream(response, { protocol: 'OpenAI', idleTimeoutMs: 120, token, onEventData });
+    expect(onEventData).toHaveBeenCalledTimes(6);
+    expect(onCancellationRequested).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   it('discards an already queued chunk when cancellation wins before dispatch', async () => {
     const cancellation = controlledCancellationToken();
     const response = chunksResponse('data: queued\n\n');
@@ -347,7 +367,7 @@ describe('relay HTTP safety', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ data: [] }), {
         headers: { 'content-type': 'application/json' },
       }));
-    await expect(fetchJsonWithRetry('https://example.test/models', {}, 100)).resolves.toEqual({ data: [] });
+    await expect(fetchJsonWithRetry('https://example.test/models', {}, 100)).resolves.toMatchObject({ value: { data: [] } });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -355,7 +375,7 @@ describe('relay HTTP safety', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data: [] }), {
       headers: { 'content-type': 'application/json', 'x-request-id': 'req_models' },
     }));
-    await expect(fetchJsonWithRetryMetadata('https://example.test/models', {}, 100)).resolves.toEqual({
+    await expect(fetchJsonWithRetry('https://example.test/models', {}, 100)).resolves.toEqual({
       value: { data: [] },
       status: 200,
       contentType: 'application/json',
@@ -372,7 +392,7 @@ describe('relay HTTP safety', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, {
       headers: { 'content-type': contentType, 'x-request-id': 'req_directory' },
     }));
-    const failure = await fetchJsonWithRetryMetadata('https://private-user:private-password@private-host.example/private-path-secret/models?key=private-query-secret', {}, 100)
+    const failure = await fetchJsonWithRetry('https://private-user:private-password@private-host.example/private-path-secret/models?key=private-query-secret', {}, 100)
       .then(() => undefined, (error: unknown) => error);
 
     expect(failure).toBeInstanceOf(RelayResponseParseError);
@@ -399,7 +419,7 @@ describe('relay HTTP safety', () => {
 
   it('accepts valid JSON even when a Relay mislabels its content type', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"data":[]}', { headers: { 'content-type': 'text/html' } }));
-    await expect(fetchJsonWithRetry('https://relay.example.test/v1/models', {}, 100)).resolves.toEqual({ data: [] });
+    await expect(fetchJsonWithRetry('https://relay.example.test/v1/models', {}, 100)).resolves.toMatchObject({ value: { data: [] } });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -416,7 +436,7 @@ describe('relay HTTP safety', () => {
 
   it('times out an idle stream reader', async () => {
     const reader = new ReadableStream<Uint8Array>({ start() {} }).getReader();
-    await expect(readWithIdleTimeout(reader, 5)).rejects.toMatchObject({
+    await expect(createIdleReader(reader, 5).read()).rejects.toMatchObject({
       name: 'RelayTimeoutError',
       phase: 'stream',
     });
@@ -426,7 +446,7 @@ describe('relay HTTP safety', () => {
     const cancellation = controlledCancellationToken();
     const cancel = vi.fn();
     const reader = new ReadableStream<Uint8Array>({ cancel }).getReader();
-    const pending = readWithIdleTimeout(reader, 1_000, cancellation.token);
+    const pending = createIdleReader(reader, 1_000, cancellation.token).read();
     cancellation.cancel();
     await expect(pending).rejects.toMatchObject({ name: 'CancellationError' });
     expect(cancel).toHaveBeenCalledOnce();

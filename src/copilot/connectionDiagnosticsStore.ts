@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { getConfig, getProfileConfiguration } from '../config/config';
 import type { ConnectionProfile } from '../config/config';
+import { isRecord } from '../json';
 import { canonicalRelayHeaderNames } from '../relay/headers';
 import { normalizeRelayBaseUrl } from '../relay/url';
 import {
@@ -239,10 +240,6 @@ function parseFailure(value: unknown): ConnectionProbeResult['failure'] | undefi
     || !isOptionalSafeString(value.requestId)
   ) return undefined;
   return value as unknown as ConnectionProbeResult['failure'];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isFingerprint(value: unknown): value is string {

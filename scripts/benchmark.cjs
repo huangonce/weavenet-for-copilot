@@ -167,6 +167,29 @@ measure('responses-tool-history', { turns: history.length }, () => {
   return snapshot.messages.map(message => replay.matchingReplayStates(message, 'responses', identity));
 }, result => result.forEach((states, i) => assert.equal(states[0].responses[0].call_id, `call_${i}`)), 7, 5);
 
+const http = require(path.join(compiledRoot, 'relay/http.js'));
+const streamChunk = Buffer.from('data: {"choices":[{"delta":{"content":"token"}}]}\n\n');
+async function measureStream() {
+  const chunks = 20_000;
+  const samples = [];
+  for (let round = 0; round < 9; round++) {
+    let remaining = chunks;
+    let events = 0;
+    const reader = { read: async () => remaining-- > 0 ? { value: streamChunk, done: false } : { value: undefined, done: true },
+      cancel: async () => {}, releaseLock() {} };
+    const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
+    global.gc?.();
+    const start = performance.now();
+    await http.readSseStream({ body: { getReader: () => reader } },
+      { protocol: 'OpenAI', idleTimeoutMs: 60_000, token, onEventData: () => { events++; return false; } });
+    if (round >= 2) samples.push(performance.now() - start);
+    assert.equal(events, chunks);
+  }
+  const sorted = [...samples].sort((a, b) => a - b);
+  cases.push({ name: 'sse-transport', workload: { chunks }, rounds: samples.length, batch: 1,
+    medianMs: sorted[3], minMs: sorted[0], maxMs: sorted.at(-1), samplesMs: samples });
+}
+
 const directory = Array.from({ length: 2_000 }, (_, index) => {
   const id = `model-${String((index * 17) % 2000).padStart(4, '0')}`;
   return { id, upstreamId: id, pickerId: id, apiType: 'responses', catalogSource: 'discovery' };
@@ -265,10 +288,10 @@ measure('vision-history', { turns: 128, imagesPerTurn: captions.length },
   }, 7, 5);
 
 const sourceHashes = Object.fromEntries(['metadata/openrouterFallback.js', 'relay/openai.js', 'copilot/helpers.js', 'copilot/claudePrefix.js',
-  'relay/replayState.js', 'utf8.js', ...(fs.existsSync(path.join(compiledRoot, 'relay/toolArguments.js')) ? ['relay/toolArguments.js'] : []),
+  'relay/http.js', 'relay/replayState.js', 'utf8.js', ...(fs.existsSync(path.join(compiledRoot, 'relay/toolArguments.js')) ? ['relay/toolArguments.js'] : []),
   'copilot/modelRegistry.js', 'relay/models.js', 'relay/schema.js', 'copilot/visionBudget.js', 'relay/responsesReplay.js',
   'copilot/toolResultImageNormalization.js', 'copilot/convert.js', 'copilot/protocolState.js', 'copilot/responsePartEmitter.js', 'copilot/visionReplay.js',
   'copilot/canonicalRequest.js', 'copilot/replayConversion.js', 'copilot/hostReplayCarrier.js'].map(file =>
   [file, createHash('sha256').update(fs.readFileSync(path.join(compiledRoot, file))).digest('hex')]));
-process.stdout.write(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch,
-  cpu: os.cpus()[0]?.model, warmups: 2, compiledRoot, sourceHashes, cases }, null, 2) + '\n');
+measureStream().then(() => process.stdout.write(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch,
+  cpu: os.cpus()[0]?.model, warmups: 2, compiledRoot, sourceHashes, cases }, null, 2) + '\n'));

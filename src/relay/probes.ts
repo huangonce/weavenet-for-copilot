@@ -1,15 +1,14 @@
 import type { CancellationToken } from 'vscode';
-import { processClaudeFullResponse, processClaudeStream } from './claude';
+import { processClaudeFullResponse, processClaudeStream, withAnthropicVersion, type ClaudeRequestOptions } from './claude';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
 import {
-  fetchWithResponseTimeout,
   safeResponseMetadata,
   throwIfNotOk,
 } from './http';
 import { processOpenAIFullResponse, processOpenAIStream, validateOpenAIFinishReason } from './openai';
 import { processResponsesFullResponse, processResponsesStream } from './openaiResponses';
 import type { RelayProtocol, StreamCallbacks } from './types';
-import { relayEndpointUrl } from './url';
+import { postRelayRequest, type RelayPostOptions } from './post';
 
 const MAX_PROBE_RESPONSE_BYTES = 256 * 1024;
 const MAX_PROBE_EVENT_BYTES = 64 * 1024;
@@ -23,33 +22,15 @@ export interface RelayProtocolProbeResult {
   readonly termination?: '[DONE]' | 'finish_reason' | 'message_stop' | 'completed' | 'incomplete';
 }
 
-interface ProtocolProbeOptions {
-  readonly baseUrl: string;
-  readonly headers: Record<string, string>;
-  readonly requestTimeoutMs: number;
-  readonly streamIdleTimeoutMs: number;
-}
-
-interface ClaudeProbeOptions extends ProtocolProbeOptions {
-  readonly anthropicVersion?: string;
-}
-
 export async function probeOpenAIChatCompletion(
-  options: ProtocolProbeOptions,
+  options: RelayPostOptions,
   model: string,
   stream: boolean,
   token?: CancellationToken,
   tokenLimitField: 'max_tokens' | 'max_completion_tokens' = 'max_tokens',
 ): Promise<RelayProtocolProbeResult> {
-  const response = await fetchWithResponseTimeout(relayEndpointUrl(options.baseUrl, 'chat/completions'), {
-    method: 'POST',
-    headers: {
-      ...options.headers,
-      Accept: stream ? 'text/event-stream' : 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ model, [tokenLimitField]: 1, stream, messages: [{ role: 'user', content: 'OK' }] }),
-  }, options.requestTimeoutMs, token);
+  const request = { model, [tokenLimitField]: 1, stream, messages: [{ role: 'user', content: 'OK' }] };
+  const response = await postRelayRequest(options, 'OpenAI', request, token);
   const metadata = safeResponseMetadata(response);
   await throwIfNotOk(response, options.streamIdleTimeoutMs, token);
   const callbacks = emptyProbeCallbacks();
@@ -77,21 +58,13 @@ export async function probeOpenAIChatCompletion(
 }
 
 export async function probeClaudeMessages(
-  options: ClaudeProbeOptions,
+  options: ClaudeRequestOptions,
   model: string,
   stream: boolean,
   token?: CancellationToken,
 ): Promise<RelayProtocolProbeResult> {
-  const response = await fetchWithResponseTimeout(relayEndpointUrl(options.baseUrl, 'messages'), {
-    method: 'POST',
-    headers: {
-      ...options.headers,
-      Accept: stream ? 'text/event-stream' : 'application/json',
-      'Content-Type': 'application/json',
-      'anthropic-version': options.anthropicVersion ?? '2023-06-01',
-    },
-    body: JSON.stringify({ model, max_tokens: 1, stream, messages: [{ role: 'user', content: 'OK' }] }),
-  }, options.requestTimeoutMs, token);
+  const request = { model, max_tokens: 1, stream, messages: [{ role: 'user', content: 'OK' }] };
+  const response = await postRelayRequest(withAnthropicVersion(options), 'Claude', request, token);
   const metadata = safeResponseMetadata(response);
   await throwIfNotOk(response, options.streamIdleTimeoutMs, token);
   const callbacks = emptyProbeCallbacks();
@@ -112,26 +85,13 @@ export async function probeClaudeMessages(
  * this: model discovery never issues paid probes and no result is cached.
  */
 export async function probeOpenAIResponses(
-  options: ProtocolProbeOptions,
+  options: RelayPostOptions,
   model: string,
   stream: boolean,
   token?: CancellationToken,
 ): Promise<RelayProtocolProbeResult> {
-  const response = await fetchWithResponseTimeout(relayEndpointUrl(options.baseUrl, 'responses'), {
-    method: 'POST',
-    headers: {
-      ...options.headers,
-      Accept: stream ? 'text/event-stream' : 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      input: [{ role: 'user', content: 'OK' }],
-      max_output_tokens: 16,
-      stream,
-      store: false,
-    }),
-  }, options.requestTimeoutMs, token);
+  const request = { model, input: [{ role: 'user', content: 'OK' }], max_output_tokens: 16, stream, store: false };
+  const response = await postRelayRequest(options, 'Responses', request, token);
   const metadata = safeResponseMetadata(response);
   await throwIfNotOk(response, options.streamIdleTimeoutMs, token);
   const callbacks = emptyProbeCallbacks();

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isHighSurrogate, jsonStringBytes } from '../utf8';
 import { createRelayStreamError } from './errors';
 import { parseRelayToolArguments } from './toolArguments';
+import { relayText } from './textFields';
 import type { ResponsesMessageOutputContentPart, ResponsesOutputItem, ResponsesOutputItemFunctionCall, ResponsesStreamEvent } from './types';
 import { cloneReplayState, MAX_PROTOCOL_REPLAY_ITEMS, ReplayBudget } from './replayState';
 
@@ -223,6 +224,9 @@ export class ResponsesReplayCollector {
       if (item.encrypted_content === null) delete item.encrypted_content;
       if (item.content === null) delete item.content;
       if (item.summary === null) delete item.summary;
+      for (const part of [...(item.summary ?? []), ...(item.content ?? [])]) relayText('Responses', part?.text);
+    } else if (item.type === 'message') {
+      for (const part of item.content ?? []) relayText('Responses', part?.type === 'refusal' ? part.refusal : part?.text);
     }
     if (prior && prior.type !== item.type && (prior.type === 'function_call' || item.type === 'function_call')) {
       throw createRelayStreamError('Responses', 'function call changed output type');

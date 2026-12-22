@@ -108,9 +108,10 @@ export async function readSseStream(response: Response, options: SseReaderOption
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const parser = new SseDataParser(options);
+  const idle = createIdleReader(reader, options.idleTimeoutMs, options.token);
   try {
     while (true) {
-      const { value, done } = await readWithIdleTimeout(reader, options.idleTimeoutMs, options.token);
+      const { value, done } = await idle.read();
       // An already queued chunk can win the read race in the same turn as cancellation.
       if (options.token?.isCancellationRequested) throw cancellationError();
       if (done) return parser.consume(decoder.decode());
@@ -120,6 +121,7 @@ export async function readSseStream(response: Response, options: SseReaderOption
       }
     }
   } finally {
+    idle.dispose();
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
@@ -223,7 +225,7 @@ export async function readRelayErrorResponse(
 ): Promise<RelayErrorResponse> {
   let body = '';
   try {
-    body = await readBodyText(response, maxBodyBytes, reader => readWithIdleTimeout(reader, idleTimeoutMs, token), 'excerpt');
+    body = await readBodyText(response, maxBodyBytes, reader => createIdleReader(reader, idleTimeoutMs, token), 'excerpt');
   } catch (error) {
     if (isCancellationOrTimeout(error)) throw error;
   }
@@ -302,16 +304,6 @@ export async function fetchJsonWithRetry<T>(
   timeoutMs: number,
   token?: CancellationToken,
   maxBodyBytes = MAX_COMPLETE_RESPONSE_BYTES,
-): Promise<T> {
-  return (await fetchJsonWithRetryMetadata<T>(url, init, timeoutMs, token, maxBodyBytes)).value;
-}
-
-export async function fetchJsonWithRetryMetadata<T>(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-  token?: CancellationToken,
-  maxBodyBytes = MAX_COMPLETE_RESPONSE_BYTES,
 ): Promise<JsonResponse<T>> {
   const method = (init.method ?? 'GET').toUpperCase();
   if (method !== 'GET') {
@@ -337,7 +329,7 @@ async function fetchJsonOnce<T>(
     const response = await fetch(url, { ...init, redirect: 'error', signal: context.signal });
     if (!response.ok) {
       const excerpt = await readBodyText(response, Math.min(maxBodyBytes, MAX_ERROR_RESPONSE_BYTES),
-        reader => readWithAbortSignal(reader, context.signal), 'excerpt');
+        reader => createAbortReader(reader, context.signal), 'excerpt');
       throw createRelayRequestError(
         response.status,
         response.statusText,
@@ -369,24 +361,25 @@ async function fetchJsonOnce<T>(
 }
 
 export function readResponseTextWithSignal(response: Response, signal: AbortSignal, maxBodyBytes: number): Promise<string> {
-  return readBodyText(response, maxBodyBytes, reader => readWithAbortSignal(reader, signal));
+  return readBodyText(response, maxBodyBytes, reader => createAbortReader(reader, signal));
 }
 
 /** Only diagnostic excerpts may end inside a UTF-8 sequence or omit trailing bytes. */
 async function readBodyText(
   response: Response,
   maxBodyBytes: number,
-  read: (reader: ReadableStreamDefaultReader<Uint8Array>) => Promise<ReadableStreamReadResult<Uint8Array>>,
+  createReader: (reader: ReadableStreamDefaultReader<Uint8Array>) => IdleReader,
   mode: 'complete' | 'excerpt' = 'complete',
 ): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
+  const guarded = createReader(reader);
   const decoder = new TextDecoder('utf-8', { fatal: mode === 'complete' });
   let result = '';
   let remaining = maxBodyBytes;
   try {
     while (mode === 'complete' || remaining > 0) {
-      const { value, done } = await read(reader);
+      const { value, done } = await guarded.read();
       if (done) break;
       if (value.byteLength > remaining) {
         if (mode === 'complete') throw new Error(`Relay response body exceeds ${maxBodyBytes} bytes.`);
@@ -397,9 +390,14 @@ async function readBodyText(
     }
     return result + decoder.decode();
   } finally {
+    guarded.dispose();
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
+}
+
+function createAbortReader(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal): IdleReader {
+  return { read: () => readWithAbortSignal(reader, signal), dispose() {} };
 }
 
 async function readWithAbortSignal<T>(
@@ -423,35 +421,50 @@ async function readWithAbortSignal<T>(
   }
 }
 
-export async function readWithIdleTimeout<T>(
-  reader: ReadableStreamDefaultReader<T>,
+export interface IdleReader {
+  read(): Promise<ReadableStreamReadResult<Uint8Array>>;
+  dispose(): void;
+}
+
+/**
+ * Bounds the wait for each chunk using one timer and one cancellation listener
+ * for the whole stream. Cancelling a reader settles its pending read at once,
+ * so neither a race nor an extra promise is needed per chunk.
+ */
+export function createIdleReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
   timeoutMs: number,
   token?: CancellationToken,
-): Promise<ReadableStreamReadResult<T>> {
-  if (token?.isCancellationRequested) {
-    await reader.cancel();
-    throw cancellationError();
-  }
-  let cancellation: { dispose(): void } | undefined;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      reader.read(),
-      new Promise<never>((_, reject) => {
-        cancellation = token?.onCancellationRequested(() => {
-          reject(cancellationError());
-          void reader.cancel().catch(() => undefined);
-        });
-        timeout = setTimeout(() => {
-          reject(new RelayTimeoutError('stream', timeoutMs));
-          void reader.cancel().catch(() => undefined);
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timeout) clearTimeout(timeout);
-    cancellation?.dispose();
-  }
+): IdleReader {
+  let failure: Error | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const fail = (error: Error): void => {
+    failure ??= error;
+    void reader.cancel().catch(() => undefined);
+  };
+  // fail() runs in callbacks, including while a read is pending.
+  const throwFailure = (): void => { if (failure) throw failure; };
+  const cancellation = token?.onCancellationRequested?.(() => fail(cancellationError()));
+  return {
+    async read() {
+      if (token?.isCancellationRequested && !failure) fail(cancellationError());
+      throwFailure();
+      if (timer) timer.refresh();
+      else timer = setTimeout(() => fail(new RelayTimeoutError('stream', timeoutMs)), timeoutMs);
+      try {
+        const result = await reader.read();
+        throwFailure();
+        return result;
+      } catch (error) {
+        throwFailure();
+        throw error;
+      }
+    },
+    dispose() {
+      clearTimeout(timer);
+      cancellation?.dispose();
+    },
+  };
 }
 
 function cancellationError(): Error {
@@ -466,7 +479,7 @@ export function readResponseText(
   token?: CancellationToken,
   maxBodyBytes = MAX_COMPLETE_RESPONSE_BYTES,
 ): Promise<string> {
-  return readBodyText(response, maxBodyBytes, reader => readWithIdleTimeout(reader, idleTimeoutMs, token));
+  return readBodyText(response, maxBodyBytes, reader => createIdleReader(reader, idleTimeoutMs, token));
 }
 
 function isCancellationOrTimeout(error: unknown): boolean {

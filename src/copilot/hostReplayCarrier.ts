@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isRecord } from '../json';
 import { exceedsUtf8Bytes } from '../utf8';
 import { MAX_PROTOCOL_REPLAY_BYTES, PROTOCOL_REPLAY_METADATA_KEY, type ProtocolReplayState } from '../relay/replayState';
 import { MAX_VISION_REPLAY_BYTES, VISION_REPLAY_METADATA_KEY, type VisionReplayState } from '../relay/visionReplay';
@@ -41,16 +42,12 @@ export function decodeHostReplayMetadata(
   // Re-encoding rejects ignored bytes, non-standard alphabets and invalid padding.
   if (bytes.length > MAX_PAYLOAD_BYTES || bytes.toString('base64') !== encoded) throw new Error('Invalid host replay envelope.');
   const envelope: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
-  if (!record(envelope) || envelope.version !== 1 || Object.keys(envelope).some(key => key !== 'version' && key !== 'metadata')
-    || !record(envelope.metadata)) throw new Error('Invalid host replay envelope.');
+  if (!isRecord(envelope) || envelope.version !== 1 || Object.keys(envelope).some(key => key !== 'version' && key !== 'metadata')
+    || !isRecord(envelope.metadata)) throw new Error('Invalid host replay envelope.');
   const metadata = envelope.metadata;
   const keys = Object.keys(metadata);
   if (keys.length !== 1 || ![PROTOCOL_REPLAY_METADATA_KEY, VISION_REPLAY_METADATA_KEY].includes(keys[0])) {
     throw new Error('Invalid host replay envelope.');
   }
   return metadata;
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }

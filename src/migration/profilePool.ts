@@ -14,7 +14,7 @@ import { MAX_SNAPSHOT_MODELS } from '../copilot/modelSnapshotStore';
 import { catalogArtifactRevision } from '../copilot/catalogIdentity';
 import { assignUniquePickerIds, toRoutedModel } from '../relay/models';
 import { readLegacyCatalogSnapshot } from './catalogUpgrade';
-import { stableJsonValue } from '../json';
+import { isRecord, stableJsonValue } from '../json';
 
 interface LegacyCatalog {
   models: RoutedModel[];
@@ -42,7 +42,7 @@ function rollbackProfileChanges(previous: unknown[], written: unknown[], changes
   // UUID is also the identity for a migrated entry originally lacking an ID.
   let changed = false;
   const merged = current.map(value => {
-    if (!record(value) || typeof value.id !== 'string') return value;
+    if (!isRecord(value) || typeof value.id !== 'string') return value;
     const id = value.id.trim().toLowerCase();
     const change = changes.get(id);
     if (!change || JSON.stringify(change.written) !== JSON.stringify(value)) return value;
@@ -67,7 +67,7 @@ export async function migrateProfilePoolConfiguration(context?: vscode.Extension
   let migratedProtocols = false;
   let unresolvedAuto = false;
   for (const value of previousProfiles) {
-    if (!record(value)) { upgraded.push(value); continue; }
+    if (!isRecord(value)) { upgraded.push(value); continue; }
     const entry = { ...value };
     // Unknown protocols and malformed profiles belong to the user. Migration
     // must not discard them or prevent other connections from activating.
@@ -90,10 +90,10 @@ export async function migrateProfilePoolConfiguration(context?: vscode.Extension
       catalogs.set(id, catalog);
       entry.apiType = strategy === 'responses' ? 'responses' : 'chat-completions';
       if (entry.models === undefined || Array.isArray(entry.models)) {
-        entry.models = models.map(model => !record(model) ? model : upgradeModel(model, entry.apiType as ApiType, strategy,
+        entry.models = models.map(model => !isRecord(model) ? model : upgradeModel(model, entry.apiType as ApiType, strategy,
           catalog.models.find(item => item.upstreamId === (typeof model.id === 'string' ? model.id.trim() : model.id)
             && (model.route === 'claude') === (item.apiType === 'messages'))));
-        const declaredIds = new Set(models.filter(record).map(model => typeof model.id === 'string' ? model.id.trim() : model.id));
+        const declaredIds = new Set(models.filter(isRecord).map(model => typeof model.id === 'string' ? model.id.trim() : model.id));
         for (const model of catalog.models) {
           if (!declaredIds.has(model.upstreamId) && model.apiType !== entry.apiType) {
             (entry.models as unknown[]).push({ id: model.upstreamId, apiType: model.apiType });
@@ -104,12 +104,12 @@ export async function migrateProfilePoolConfiguration(context?: vscode.Extension
       migratedProtocols = true;
     } else {
       // Profiles may already have a modern default while individual declarations still use the old format.
-      if (Array.isArray(entry.models)) entry.models = models.map(model => record(model) ? upgradeModel(model, entry.apiType as ApiType) : model);
+      if (Array.isArray(entry.models)) entry.models = models.map(model => isRecord(model) ? upgradeModel(model, entry.apiType as ApiType) : model);
     }
     if (JSON.stringify(entry) !== JSON.stringify(value)) changes.set(id, { previous: value, written: entry });
     upgraded.push(entry);
   }
-  const active = previousActiveProfile.trim() ? upgraded.findIndex(profile => record(profile)
+  const active = previousActiveProfile.trim() ? upgraded.findIndex(profile => isRecord(profile)
     && typeof profile.name === 'string' && profile.name.trim() === previousActiveProfile.trim()) : -1;
   if (active > 0) upgraded = [upgraded[active], ...upgraded.slice(0, active), ...upgraded.slice(active + 1)];
   const profiles = normalizeConnectionProfiles(upgraded);
@@ -220,7 +220,7 @@ async function legacyCatalog(context: vscode.ExtensionContext, entry: Record<str
 // These rules reproduce the published v2 identity; runtime normalizers may evolve independently.
 function legacyConfiguredModels(value: unknown): Record<string, unknown>[] {
   if (!Array.isArray(value)) return [];
-  return value.filter(record).flatMap(model => {
+  return value.filter(isRecord).flatMap(model => {
     const id = typeof model.id === 'string' ? model.id.trim() : '';
     if (!id || !['openai', 'chatgpt', 'claude'].includes(model.route as string)) return [];
     const windows = Array.isArray(model.contextWindows)
@@ -244,7 +244,7 @@ function legacyConfiguredModels(value: unknown): Record<string, unknown>[] {
 
 function legacyRequestHeaders(value: unknown): Array<readonly [string, string]> {
   const headers: Record<string, string> = {};
-  if (record(value)) {
+  if (isRecord(value)) {
     for (const [name, entry] of Object.entries(value)) {
       const key = name.trim();
       if (key && typeof entry === 'string' && !isReservedRelayHeader(key)) headers[key] = entry;
@@ -258,7 +258,7 @@ function legacyPositiveNumber(value: unknown): number | undefined {
 }
 
 function legacyOpenAICapabilities(value: unknown): Record<string, unknown> | undefined {
-  if (!record(value)) return undefined;
+  if (!isRecord(value)) return undefined;
   const efforts = Array.isArray(value.reasoningEfforts) ? [...new Set(value.reasoningEfforts.filter(isReasoningEffort))] : [];
   const result: Record<string, unknown> = {
     tokenLimitField: ['max_tokens', 'max_completion_tokens', 'omit'].includes(value.tokenLimitField as string)
@@ -273,4 +273,3 @@ function legacyOpenAICapabilities(value: unknown): Record<string, unknown> | und
   }
   return Object.values(result).some(item => item !== undefined) ? result : undefined;
 }
-function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }

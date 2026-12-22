@@ -1,3 +1,8 @@
+/** A JSON object, excluding arrays and null. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
  * Orders keys in already-normalized JSON data without changing array order or
  * JSON.stringify's treatment of undefined. Keep the historical localeCompare

@@ -5,12 +5,10 @@ import { ResponsesSseTraceCollector } from './responsesSseTrace';
 import type { CancellationToken } from 'vscode';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
 import {
-  fetchWithResponseTimeout,
   MAX_COMPLETE_RESPONSE_BYTES,
   MAX_SSE_EVENT_BYTES,
   readResponseText,
   readSseStream,
-  responseDiagnosticsMetadata,
   throwIfNotOk,
 } from './http';
 import type {
@@ -23,15 +21,7 @@ import type {
   StreamCallbacks,
   ToolCall,
 } from './types';
-import { relayEndpointUrl } from './url';
-
-export interface OpenAIResponsesRequestOptions {
-  readonly baseUrl: string;
-  readonly headers: Record<string, string>;
-  readonly requestTimeoutMs: number;
-  readonly streamIdleTimeoutMs: number;
-  readonly sendClientRequestId?: boolean;
-}
+import { postRelayRequest, type RelayPostOptions } from './post';
 
 interface ResponsesStreamState {
   parts: number;
@@ -43,43 +33,14 @@ interface ResponsesStreamState {
 }
 
 export async function streamOpenAIResponses(
-  options: OpenAIResponsesRequestOptions,
+  options: RelayPostOptions,
   request: ResponsesRequest,
   callbacks: StreamCallbacks,
   token?: CancellationToken,
 ): Promise<void> {
   // The Responses protocol never falls back to another protocol on failure.
   // Each logical request produces exactly one POST to /responses.
-  const clientRequestId = randomUUID();
-  const body = JSON.stringify(request);
-  callbacks.onRequest?.('Responses', {
-    clientRequestId,
-    bodyBytes: Buffer.byteLength(body),
-    clientRequestIdSent: options.sendClientRequestId === true,
-    attempt: 1,
-    stream: request.stream,
-  });
-  // Never retry network-level POST failures. The upstream may already have
-  // accepted the request, which could duplicate billing or tool execution.
-  const response = await fetchWithResponseTimeout(relayEndpointUrl(options.baseUrl, 'responses'), {
-    method: 'POST',
-    headers: {
-      ...options.headers,
-      'Content-Type': 'application/json',
-      Accept: request.stream ? 'text/event-stream' : 'application/json',
-      ...(options.sendClientRequestId ? { 'X-Client-Request-Id': clientRequestId } : {}),
-    },
-    body,
-  }, options.requestTimeoutMs, token, (diagnostics) => callbacks.onRequestSettled?.('Responses', {
-    clientRequestId,
-    ...diagnostics,
-  }));
-  callbacks.onResponse?.(
-    'Responses',
-    response.status,
-    response.headers.get('content-type') ?? 'unknown',
-    { ...responseDiagnosticsMetadata(response), clientRequestId },
-  );
+  const response = await postRelayRequest(options, 'Responses', request, token, { callbacks, clientRequestId: randomUUID() });
   await throwIfNotOk(response, options.streamIdleTimeoutMs, token);
 
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';

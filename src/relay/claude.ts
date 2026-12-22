@@ -3,8 +3,9 @@ import type { CancellationToken } from 'vscode';
 import { ClaudeReplayCollector, type CompletedClaudeTool } from './claudeReplay';
 import { MAX_PROTOCOL_REPLAY_ITEMS, ReplayBudget } from './replayState';
 import { createIncompleteStreamError, createRelayStreamError } from './errors';
-import { fetchWithResponseTimeout, MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES, readResponseText, readSseStream, responseDiagnosticsMetadata, throwIfNotOk } from './http';
-import { relayEndpointUrl } from './url';
+import { MAX_COMPLETE_RESPONSE_BYTES, MAX_SSE_EVENT_BYTES, readResponseText, readSseStream, throwIfNotOk } from './http';
+import { postRelayRequest, type RelayPostOptions } from './post';
+import { relayText } from './textFields';
 import { parseRelayToolArguments, stringifyRelayToolInput } from './toolArguments';
 import type { ClaudeRequest, ClaudeStreamEvent, StreamCallbacks, ToolCall } from './types';
 
@@ -24,12 +25,8 @@ interface ClaudeBlockState {
   signed?: boolean;
 }
 
-export interface ClaudeRequestOptions {
-  readonly baseUrl: string;
-  readonly headers: Record<string, string>;
+export interface ClaudeRequestOptions extends RelayPostOptions {
   readonly anthropicVersion?: string;
-  readonly requestTimeoutMs: number;
-  readonly streamIdleTimeoutMs: number;
 }
 
 /** A terminal refusal is a model decision, including when content is empty. */
@@ -48,11 +45,10 @@ export async function streamClaudeMessages(
 ): Promise<void> {
   // A successful but empty stream is still an accepted POST. Retrying it as
   // non-streaming could duplicate upstream work or billing.
-  const clientRequestId = randomUUID();
-  const response = await fetchClaude(options, request, callbacks, clientRequestId, token);
-  callbacks.onResponse?.('Claude', response.status, response.headers.get('content-type') ?? 'unknown', {
-    ...responseDiagnosticsMetadata(response), clientRequestId,
-  });
+  // API version 2026-10-21 removed sampling parameters, including their defaults.
+  // Apply this at the wire boundary so direct callers obey the same contract.
+  const response = await postRelayRequest(withAnthropicVersion(options), 'Claude', removesSamplingParameters(options.anthropicVersion)
+    ? { ...request, temperature: undefined, top_p: undefined } : request, token, { callbacks, clientRequestId: randomUUID() });
   await throwIfNotOk(response, options.streamIdleTimeoutMs, token);
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
   if (!request.stream || !contentType.includes('text/event-stream')) {
@@ -79,31 +75,8 @@ function removesSamplingParameters(version: string | undefined): boolean {
   return version !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(version) && version >= '2026-10-21';
 }
 
-async function fetchClaude(
-  options: ClaudeRequestOptions,
-  request: ClaudeRequest,
-  callbacks: StreamCallbacks,
-  clientRequestId: string,
-  token?: CancellationToken,
-): Promise<Response> {
-  // API version 2026-10-21 removed sampling parameters, including their defaults.
-  // Apply this at the wire boundary so direct callers obey the same contract.
-  const body = JSON.stringify(removesSamplingParameters(options.anthropicVersion)
-    ? { ...request, temperature: undefined, top_p: undefined } : request);
-  callbacks.onRequest?.('Claude', { clientRequestId, bodyBytes: Buffer.byteLength(body),
-    clientRequestIdSent: false, attempt: 1, stream: request.stream });
-  return fetchWithResponseTimeout(relayEndpointUrl(options.baseUrl, 'messages'), {
-    method: 'POST',
-    headers: {
-      ...options.headers,
-      Accept: request.stream ? 'text/event-stream' : 'application/json',
-      'Content-Type': 'application/json',
-      'anthropic-version': options.anthropicVersion ?? '2023-06-01',
-    },
-    body,
-  }, options.requestTimeoutMs, token, diagnostics => callbacks.onRequestSettled?.('Claude', {
-    clientRequestId, ...diagnostics,
-  }));
+export function withAnthropicVersion(options: ClaudeRequestOptions): RelayPostOptions {
+  return { ...options, headers: { ...options.headers, 'anthropic-version': options.anthropicVersion ?? '2023-06-01' } };
 }
 
 export async function processClaudeStream(
@@ -161,6 +134,8 @@ function trackClaudeBlock(event: ClaudeStreamEvent, state: ClaudeParseState): vo
     if (!content?.type || current || (content.type === 'tool_use' && event.index == null)) {
       throw createRelayStreamError('Claude', 'received an invalid or repeated content block start');
     }
+    relayText('Claude', content.text);
+    relayText('Claude', content.thinking);
     blocks.set(index, { type: content.type, signed: typeof content.signature === 'string' && !!content.signature.trim() });
     return;
   }
@@ -295,6 +270,8 @@ export async function processClaudeFullResponse(
   let blockIndex = 0;
   for (const block of payload.content ?? []) {
     const index = blockIndex++;
+    relayText('Claude', block.text);
+    relayText('Claude', block.thinking);
     replay?.consume({ type: 'content_block_start', index, content_block: block });
     replay?.consume({ type: 'content_block_stop', index });
     if (block.type === 'redacted_thinking') { callbacks.onReasoning('[Redacted thinking]'); parts++; }
