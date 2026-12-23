@@ -102,7 +102,12 @@ function toolCase(name, content, fragmentUnits, batch = 1) {
     const pending = new Map();
     const state = { responseParts: 0, started: false, sawFinishReason: false };
     const callbacks = { onContent() {}, onReasoning() {}, onToolCall(call) { emitted = call; } };
-    for (const line of lines) chat.processOpenAISseLine(line, pending, callbacks, state);
+    // Builds before 1.3.7 exported a line parser instead of the payload handler.
+    if (chat.processOpenAISseLine) for (const line of lines) chat.processOpenAISseLine(line, pending, callbacks, state);
+    else {
+      for (const line of lines) chat.processOpenAISseData(line.slice(6), pending, callbacks, state);
+      chat.flushToolCalls(pending, callbacks, state);
+    }
     return emitted;
   }, call => {
     assert.equal(call.id, 'call');

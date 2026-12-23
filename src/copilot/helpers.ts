@@ -93,14 +93,27 @@ export function parseToolArguments(value: string): object {
 
 const cjkScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
+/** Script lookups dominate non-English estimates: 0 unknown, 1 CJK, 2 other. */
+const scriptKinds = new Uint8Array(0x10000);
+
 export function estimateTextTokens(value: string): number {
   if (!/[^\p{ASCII}]/u.test(value)) return Math.max(1, Math.ceil(value.length / 4));
   let cjk = 0;
   let other = 0;
   for (let index = 0; index < value.length; index++) {
-    const point = value.codePointAt(index)!;
-    if (point > 0xffff) index++;
-    if ((point >= 0x4e00 && point <= 0x9fff) || (point > 0x7f && cjkScript.test(String.fromCodePoint(point)))) cjk++;
+    const unit = value.charCodeAt(index);
+    if (unit < 0x80) { other++; continue; }
+    let wide: boolean;
+    if (unit >= 0xd800 && unit <= 0xdfff) {
+      // A surrogate has no script of its own, so classify the whole code point.
+      const point = value.codePointAt(index)!;
+      if (point > 0xffff) index++;
+      wide = cjkScript.test(String.fromCodePoint(point));
+    } else {
+      const known = scriptKinds[unit] ||= cjkScript.test(value[index]) ? 1 : 2;
+      wide = known === 1;
+    }
+    if (wide) cjk++;
     else other++;
   }
   return cjk + Math.ceil(other / 4);

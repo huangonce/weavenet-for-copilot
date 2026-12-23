@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   processResponsesFullResponse,
-  processResponsesSseLine,
   processResponsesStream,
   streamOpenAIResponses,
 } from '../../src/relay/openaiResponses';
 import { RelayStreamError } from '../../src/relay/errors';
 import { createIncompleteStreamError } from '../../src/relay/errors';
 import type { ResponsesRequest, StreamCallbacks, ToolCall } from '../../src/relay/types';
+import { processResponsesSseLine } from '../support/sse';
 
 afterEach(() => vi.restoreAllMocks());
 

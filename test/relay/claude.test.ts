@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import {
   processClaudeFullResponse,
-  processClaudeSseLine,
   processClaudeStream,
   streamClaudeMessages,
 } from '../../src/relay/claude';
 import type { StreamCallbacks, ToolCall } from '../../src/relay/types';
+import { processClaudeSseLine } from '../support/sse';
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -241,7 +241,7 @@ export async function readRelayErrorResponse(
   };
 }
 
-export function createAbortContext(token?: CancellationToken, timeoutMs?: number): AbortContext {
+function createAbortContext(token?: CancellationToken, timeoutMs?: number): AbortContext {
   const controller = new AbortController();
   let abortSource: AbortContext['abortSource'] = 'none';
   if (token?.isCancellationRequested) {

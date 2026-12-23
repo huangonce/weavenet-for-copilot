@@ -3,7 +3,8 @@ import * as vscode from 'vscode';
 import { getConfig } from '../../src/config/config';
 import { createRequestDiagnostics } from '../../src/copilot/requestDiagnostics';
 import type { RelayProtocol } from '../../src/relay/types';
-import { processResponsesFullResponse, processResponsesSseLine } from '../../src/relay/openaiResponses';
+import { processResponsesSseLine } from '../support/sse';
+import { processResponsesFullResponse } from '../../src/relay/openaiResponses';
 
 beforeEach(() => vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({ get: () => undefined } as never));
 afterEach(() => vi.restoreAllMocks());

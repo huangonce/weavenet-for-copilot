@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { processResponsesFullResponse, processResponsesSseLine, processResponsesStream } from '../../src/relay/openaiResponses';
+import { processResponsesFullResponse, processResponsesStream } from '../../src/relay/openaiResponses';
 import { ResponsesReplayCollector } from '../../src/relay/responsesReplay';
 import { MAX_PROTOCOL_REPLAY_BYTES } from '../../src/relay/replayState';
 import type { ResponsesOutputItemFunctionCall, ResponsesStreamEvent, StreamCallbacks } from '../../src/relay/types';
+import { processResponsesSseLine } from '../support/sse';
 
 const item: ResponsesOutputItemFunctionCall = {
   type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'search', arguments: '{"q":"docs","limit":1}',

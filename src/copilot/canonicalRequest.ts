@@ -7,6 +7,7 @@ import { MAX_PROTOCOL_REPLAY_BYTES, MAX_PROTOCOL_REPLAY_ITEMS, PROTOCOL_REPLAY_M
 import { isVisionReplayState, MAX_VISION_REPLAY_BYTES, VISION_REPLAY_METADATA_KEY } from '../relay/visionReplay';
 import type { VisionReplayState } from '../relay/visionReplay';
 import { tokenLimit } from '../relay/tokenLimits';
+import { isRecord } from '../json';
 import { t } from '../l10n';
 import { exceedsUtf8Bytes, jsonStringBytes } from '../utf8';
 import { isReasoningEffort } from '../relay/openaiCapabilities';
@@ -34,7 +35,7 @@ const MAX_TOTAL_TOOL_DEFINITION_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_TEXT_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_TOOL_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_REASONING_SUMMARIES = 1_024;
-const MAX_VISION_IMAGES = 8;
+export const MAX_VISION_IMAGES = 8;
 const MAX_VISION_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_VISION_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
@@ -286,14 +287,14 @@ function snapshotDataValues(data: unknown, mime: unknown, state: SnapshotState, 
   const byteLength = binaryByteLength(data, subject);
   state.imageCount += 1;
   if (state.imageCount > MAX_VISION_IMAGES) {
-    throw new vscode.LanguageModelError('Vision proxy requests may contain at most 8 images.');
+    throw new vscode.LanguageModelError('An image request can contain at most 8 images. Reduce the number of images and try again.');
   }
   if (byteLength > MAX_VISION_IMAGE_BYTES) {
-    throw new vscode.LanguageModelError('Each vision proxy image may be at most 10 MiB.');
+    throw new vscode.LanguageModelError('Each image must be at most 10 MiB. Resize the image and try again.');
   }
   state.imageBytes += byteLength;
   if (state.imageBytes > MAX_VISION_TOTAL_IMAGE_BYTES) {
-    throw new vscode.LanguageModelError('Vision proxy image data may total at most 20 MiB per request.');
+    throw new vscode.LanguageModelError('Images in one request must total at most 20 MiB. Reduce the attachments and try again.');
   }
   const bytes = copyBytes(data, subject, byteLength);
   return Object.freeze({
@@ -458,50 +459,49 @@ export function snapshotProtocolReplay(raw: unknown, state: JsonBudget = newJson
   const snapshot = snapshotStrictJson(raw, state, subject, 'Protocol replay state cannot be cyclic.');
   if (snapshot.jsonBytes > MAX_PROTOCOL_REPLAY_BYTES) throw snapshotLimitError();
   const value = snapshot.value as Record<string, unknown>;
-  const record = (entry: unknown): entry is Record<string, unknown> => !!entry && typeof entry === 'object' && !Array.isArray(entry);
   const string = (entry: unknown) => typeof entry === 'string';
   const array = (entry: unknown): entry is unknown[] => Array.isArray(entry) && entry.length <= MAX_PROTOCOL_REPLAY_ITEMS;
   const invalid = () => new vscode.LanguageModelError('Invalid protocol replay metadata cannot be sent safely.');
-  if (!record(value) || value.version !== 1 || typeof value.identity !== 'string' || !/^[a-f0-9]{64}$/.test(value.identity)
+  if (!isRecord(value) || value.version !== 1 || typeof value.identity !== 'string' || !/^[a-f0-9]{64}$/.test(value.identity)
     || !string(value.displayText)) throw invalid();
   if (value.apiType === 'messages') {
     if (value.chat !== undefined || value.responses !== undefined) throw invalid();
-    if (value.claudePrefix !== undefined && (!record(value.claudePrefix)
+    if (value.claudePrefix !== undefined && (!isRecord(value.claudePrefix)
       || typeof value.claudePrefix.hash !== 'string' || !/^[a-f0-9]{64}$/.test(value.claudePrefix.hash)
       || !Number.isInteger(value.claudePrefix.messageCount) || Number(value.claudePrefix.messageCount) < 0
       || Number(value.claudePrefix.messageCount) > MAX_MESSAGES)) throw invalid();
     if (!array(value.claude)) throw invalid();
     for (const block of value.claude) {
-      if (!record(block)) throw invalid();
+      if (!isRecord(block)) throw invalid();
       if (block.type === 'text' && string(block.text)) continue;
       if (block.type === 'thinking' && string(block.thinking) && string(block.signature) && block.signature.trim()) continue;
       if (block.type === 'redacted_thinking' && string(block.data) && block.data) continue;
-      if (block.type === 'tool_use' && string(block.id) && string(block.name) && record(block.input)) continue;
+      if (block.type === 'tool_use' && string(block.id) && string(block.name) && isRecord(block.input)) continue;
       throw invalid();
     }
   } else if (value.apiType === 'chat-completions') {
     if (value.claude !== undefined || value.responses !== undefined) throw invalid();
-    if (!record(value.chat) || value.chat.role !== 'assistant' || !string(value.chat.content)
+    if (!isRecord(value.chat) || value.chat.role !== 'assistant' || !string(value.chat.content)
       || !string(value.chat.reasoning_content)) throw invalid();
     if (value.chat.tool_calls !== undefined) {
       if (!array(value.chat.tool_calls)) throw invalid();
       for (const call of value.chat.tool_calls) {
-        if (!record(call) || call.type !== 'function' || !string(call.id) || !record(call.function)
+        if (!isRecord(call) || call.type !== 'function' || !string(call.id) || !isRecord(call.function)
           || !string(call.function.name) || !string(call.function.arguments)) throw invalid();
       }
     }
   } else if (value.apiType === 'responses') {
     if (value.chat !== undefined || value.claude !== undefined) throw invalid();
     const validTextParts = (parts: unknown, type: string) => parts === undefined
-      || (array(parts) && parts.every(part => record(part) && part.type === type && string(part.text)));
+      || (array(parts) && parts.every(part => isRecord(part) && part.type === type && string(part.text)));
     if (!array(value.responses)) throw invalid();
     for (const item of value.responses) {
-      if (!record(item)) throw invalid();
+      if (!isRecord(item)) throw invalid();
       if (item.type === 'message') {
         if ((item.role !== undefined && item.role !== 'assistant') || !array(item.content)
           || (item.phase !== undefined && item.phase !== null && item.phase !== 'commentary' && item.phase !== 'final_answer')) throw invalid();
         for (const part of item.content) {
-          if (!record(part) || !((part.type === 'output_text' && string(part.text)) || (part.type === 'refusal' && string(part.refusal)))) throw invalid();
+          if (!isRecord(part) || !((part.type === 'output_text' && string(part.text)) || (part.type === 'refusal' && string(part.refusal)))) throw invalid();
         }
       } else if (item.type === 'function_call') {
         if (!string(item.call_id) || !string(item.name) || !string(item.arguments)) throw invalid();

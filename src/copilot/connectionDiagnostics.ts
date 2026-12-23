@@ -63,7 +63,7 @@ export interface ConnectionDiagnosticsSnapshot {
   readonly probes: readonly ConnectionProbeResult[];
 }
 
-export function deriveProtocolCapabilities(
+function deriveProtocolCapabilities(
   nonStreaming: ConnectionProbeResult | undefined,
   streaming: ConnectionProbeResult | undefined,
 ): ConnectionProtocolCapabilities {

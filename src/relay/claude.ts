@@ -95,18 +95,6 @@ export async function processClaudeStream(
   return { parts: state.parts, started: state.started, terminal };
 }
 
-export function processClaudeSseLine(
-  line: string,
-  tools: Map<number, ToolCall>,
-  callbacks: StreamCallbacks,
-  state: ClaudeParseState,
-): boolean {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) return false;
-  const data = trimmed.slice('data:'.length).trim();
-  return processClaudeSseData(data, tools, callbacks, state);
-}
-
 function trackClaudeBlock(event: ClaudeStreamEvent, state: ClaudeParseState): void {
   const { type, delta, content_block: content } = event;
   if (type !== 'content_block_start' && type !== 'content_block_delta' && type !== 'content_block_stop') {
@@ -167,7 +155,8 @@ function trackClaudeBlock(event: ClaudeStreamEvent, state: ClaudeParseState): vo
   if (!current) blocks.set(index, {});
 }
 
-function processClaudeSseData(
+/** Handles one decoded SSE payload; exported for event-level tests. */
+export function processClaudeSseData(
   data: string,
   tools: Map<number, ToolCall>,
   callbacks: StreamCallbacks,

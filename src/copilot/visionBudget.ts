@@ -1,13 +1,12 @@
-import type { CanonicalChatMessage } from './canonicalRequest';
+import { MAX_VISION_IMAGES, type CanonicalChatMessage } from './canonicalRequest';
 import { estimateTextTokens } from './helpers';
 import { utf8ByteLength } from '../utf8';
 
-export const VISION_DESCRIPTION_TOKENS_PER_IMAGE = 1_024;
-const MAX_VISION_DESCRIPTION_IMAGES = 8;
+const VISION_DESCRIPTION_TOKENS_PER_IMAGE = 1_024;
 
 /** Conservative reservation also covers captions retained from earlier turns. */
 export function reservedVisionDescriptionTokens(imageCount: number): number {
-  return VISION_DESCRIPTION_TOKENS_PER_IMAGE * Math.min(MAX_VISION_DESCRIPTION_IMAGES, Math.max(0, Math.floor(imageCount)));
+  return VISION_DESCRIPTION_TOKENS_PER_IMAGE * Math.min(MAX_VISION_IMAGES, Math.max(0, Math.floor(imageCount)));
 }
 
 /** Allowance for current-turn captions, including framing; historical captions keep their original text. */

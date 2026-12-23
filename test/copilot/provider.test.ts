@@ -1296,6 +1296,13 @@ apiType: 'chat-completions' as const } satisfies RoutedModel;
       expect(estimateTextTokens(text)).toBe(wide.length + Math.ceil((points.length - wide.length) / 4));
     });
 
+  it('keeps a debug record on one line when a relay model ID contains line breaks', () => {
+    const { provider } = providerFixture({ configValues: { debug: true } });
+    provider.logMetadata('model=a\r\n[2026] forged\u2028next');
+    const { lines } = (provider as unknown as { output: { lines: string[] } }).output;
+    expect(lines.at(-1)).toMatch(/model=a \[2026\] forged next$/);
+  });
+
   it('formats network diagnostics with safe error codes but not messages or URLs', () => {
     const error = new TypeError('fetch failed for https://relay.example.test/private', {
       cause: Object.assign(new Error('socket closed with secret body'), { code: 'UND_ERR_SOCKET' }),

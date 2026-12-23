@@ -18,8 +18,6 @@ import type { RoutedModel } from '../relay/types';
 import { catalogArtifactRevision, catalogRevision, credentialRevision } from './catalogIdentity';
 import { formatLogError } from './requestDiagnostics';
 
-export { catalogRevision } from './catalogIdentity';
-
 export type ModelRefreshIntent = 'passive' | 'invalidate';
 
 const MAX_CONCURRENT_MODEL_REFRESHES = 3;

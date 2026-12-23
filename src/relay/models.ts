@@ -242,7 +242,7 @@ export function supportsImageInputForRoutedModel(model: RoutedModel, config: Ext
   return model.imageInput && !config.disabledImageInputModels.some(regex => regex.test(model.id));
 }
 
-export function supportsVisionProxy(config: Pick<ExtensionConfig, 'visionProxyEnabled' | 'visionProxyModel'>): boolean {
+function supportsVisionProxy(config: Pick<ExtensionConfig, 'visionProxyEnabled' | 'visionProxyModel'>): boolean {
   return config.visionProxyEnabled && /^[^/\s]+\/[^\s]+$/.test(config.visionProxyModel);
 }
 

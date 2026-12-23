@@ -84,20 +84,8 @@ export async function processResponsesStream(
   }
 }
 
-export function processResponsesSseLine(
-  line: string,
-  // Retain the existing line-parser signature. All state now lives in the collector.
-  _pendingFunctionCalls: Map<number, ToolCall>,
-  callbacks: StreamCallbacks,
-  state: ResponsesStreamState,
-): boolean {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) return false;
-  const data = trimmed.slice('data:'.length).trim();
-  return processResponsesSseData(data, callbacks, state);
-}
-
-function processResponsesSseData(
+/** Handles one decoded SSE payload; exported for event-level tests. */
+export function processResponsesSseData(
   data: string,
   callbacks: StreamCallbacks,
   state: ResponsesStreamState,

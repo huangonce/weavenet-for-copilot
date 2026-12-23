@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { processOpenAIFullResponse, processOpenAISseLine, processOpenAIStream, streamOpenAIChatCompletion } from '../../src/relay/openai';
+import { processOpenAIFullResponse, processOpenAIStream, streamOpenAIChatCompletion } from '../../src/relay/openai';
 import type { ChatRequest, StreamCallbacks, ToolCall } from '../../src/relay/types';
+import { processOpenAISseLine } from '../support/sse';
 
 afterEach(() => vi.restoreAllMocks());
 

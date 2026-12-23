@@ -14,14 +14,13 @@ import {
 import { ModelBindingRegistry, namespacedPickerId } from '../../src/copilot/modelBindingRegistry';
 import type { ConnectionRuntime } from '../../src/copilot/connectionRuntimeManager';
 import {
-  catalogRevision,
   ConnectionRuntimeManager,
   isCancellationError,
   isWeaveNetSecretKey,
 } from '../../src/copilot/connectionRuntimeManager';
 import { ModelCatalogService } from '../../src/copilot/modelCatalogService';
 import { assembleModelCatalog } from '../../src/copilot/modelRegistry';
-import { catalogArtifactRevision } from '../../src/copilot/catalogIdentity';
+import { catalogArtifactRevision, catalogRevision } from '../../src/copilot/catalogIdentity';
 import { ModelSnapshotStore } from '../../src/copilot/modelSnapshotStore';
 import type { ModelSnapshotRecord } from '../../src/copilot/modelSnapshotStore';
 import { currentProfileFingerprint, diagnosticsOptions } from '../../src/copilot/connectionDiagnosticsStore';

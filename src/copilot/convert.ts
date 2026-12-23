@@ -30,8 +30,6 @@ import type {
   CanonicalToolResultContentPart,
 } from './canonicalRequest';
 
-export { normalizeImageMediaType as normalizeClaudeImageMediaType } from './canonicalRequest';
-
 /** Thinking models reject empty reasoning_text, so tool calls without recoverable thinking need a stand-in. */
 const REASONING_PLACEHOLDER = '(reasoning omitted)';
 /**
@@ -39,7 +37,7 @@ const REASONING_PLACEHOLDER = '(reasoning omitted)';
  * encrypted payload is opaque and is only ever passed back verbatim, which is
  * what makes reasoning replay possible without server-side storage.
  */
-export function encryptedReasoningItem(part: CanonicalThinkingPart): ResponsesInputItem | undefined {
+function encryptedReasoningItem(part: CanonicalThinkingPart): ResponsesInputItem | undefined {
   if (!part.encryptedContent || !part.id) return undefined;
   return {
     type: 'reasoning',

@@ -421,7 +421,8 @@ export class WeaveNetChatProvider implements vscode.LanguageModelChatProvider {
 
   private debug(config: ReturnType<typeof getConfig>, message: string): void {
     if (config.debug) {
-      this.output.appendLine(`[${new Date().toISOString()}] ${message}`);
+      // Messages can embed relay-supplied model IDs. Keep each record on one line.
+      this.output.appendLine(`[${new Date().toISOString()}] ${message.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')}`);
     }
   }
 

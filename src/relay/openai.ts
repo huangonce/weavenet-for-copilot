@@ -107,22 +107,8 @@ export async function processOpenAIStream(
   };
 }
 
-export function processOpenAISseLine(
-  line: string,
-  pendingToolCalls: Map<number, ToolCall>,
-  callbacks: StreamCallbacks,
-  state: OpenAIStreamState,
-): boolean {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) return false;
-  const data = trimmed.slice('data:'.length).trim();
-  const terminal = processOpenAISseData(data, pendingToolCalls, callbacks, state);
-  // The standalone line parser has no enclosing transport to flush the batch.
-  if (state.finishReason === 'tool_calls' && pendingToolCalls.size) flushToolCalls(pendingToolCalls, callbacks, state);
-  return terminal;
-}
-
-function processOpenAISseData(
+/** Handles one decoded SSE payload; exported for event-level tests. */
+export function processOpenAISseData(
   data: string,
   pendingToolCalls: Map<number, ToolCall>,
   callbacks: StreamCallbacks,
@@ -317,7 +303,7 @@ function toolCallBytes(call: ToolCall): number {
     + Buffer.byteLength(call.function.arguments, 'utf8');
 }
 
-function flushToolCalls(
+export function flushToolCalls(
   pending: Map<number, ToolCall>, callbacks: StreamCallbacks, state: OpenAIStreamState, token?: CancellationToken,
 ): void {
   const toolCalls = pending.size === 1 ? [...pending.values()]

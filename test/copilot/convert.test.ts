@@ -8,10 +8,9 @@ import {
   convertResponsesInput as convertCanonicalResponsesInput,
   convertResponsesTools,
   convertTools,
-  normalizeClaudeImageMediaType,
 } from '../../src/copilot/convert';
 import { clampClaudeTemperature } from '../../src/copilot/helpers';
-import { snapshotChatRequest } from '../../src/copilot/canonicalRequest';
+import { normalizeImageMediaType, snapshotChatRequest } from '../../src/copilot/canonicalRequest';
 import type { ClaudeMessage } from '../../src/relay/types';
 
 const LanguageModelThinkingPart = (vscode as unknown as {
@@ -551,9 +550,9 @@ describe('Claude conversion helpers', () => {
   });
 
   it('allows only Anthropic-supported image MIME types', () => {
-    expect(normalizeClaudeImageMediaType('image/jpg')).toBe('image/jpeg');
-    expect(normalizeClaudeImageMediaType('image/webp')).toBe('image/webp');
-    expect(normalizeClaudeImageMediaType('image/svg+xml')).toBeUndefined();
+    expect(normalizeImageMediaType('image/jpg')).toBe('image/jpeg');
+    expect(normalizeImageMediaType('image/webp')).toBe('image/webp');
+    expect(normalizeImageMediaType('image/svg+xml')).toBeUndefined();
   });
 
   it('rejects unsupported Claude image MIME types instead of silently dropping them', () => {
